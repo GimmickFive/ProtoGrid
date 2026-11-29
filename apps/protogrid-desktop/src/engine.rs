@@ -7,10 +7,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
+use protogrid_core::failover::{next_server, FAILOVER_COOLDOWN_MS};
 use protogrid_core::link::{display_error_list, parse_links};
 use protogrid_core::model::{
-    routing_preset, AppConfig, CoreCapabilities, CoreKind, CustomProfile, RoutingPreset,
-    RoutingRule, RuleAction, RuleKind, Server, Settings, Subscription, DEFAULT_PROFILE_NAME,
+    routing_preset, AppConfig, CoreCapabilities, CoreKind, CustomProfile, Protocol, RoutingPreset,
+    RoutingRule, RuleAction, RuleKind, Server, Settings, Subscription, Transport,
+    DEFAULT_PROFILE_NAME,
 };
 use protogrid_core::{geo, ping, ruleset, singbox, subscription, sysproxy, xray};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -86,6 +88,40 @@ const RUNTIME_CONFIGS: [&str; 4] = [
     "protogrid.json",
     "protogrid-lite.json",
 ];
+
+/// End-to-end tunnel probe after a core has opened its local port. The node
+/// may accept the handshake yet drop TLS, so opening the port is not enough.
+/// One shot, not the usual median: on a failing path three 9 s timeouts made a
+/// server switch feel frozen at 27 s. The watchdog retries every few seconds.
+const HEALTH_CHECK_TIMEOUT_MS: u64 = 6000;
+/// How often the watchdog re-checks the tunnel while a core is running.
+/// DPI blocks on the endpoint usually last 10–30 s, so a slow watchdog would
+/// only notice the drop after the block is already over.
+const HEALTH_WATCHDOG_INTERVAL: Duration = Duration::from_secs(6);
+/// Per-probe timeout for the watchdog. Shorter than the post-connect check:
+/// failing probes should classify the endpoint in well under half a minute.
+const HEALTH_WATCHDOG_TIMEOUT_MS: u64 = 5000;
+/// Consecutive failed probes before the watchdog switches away from a node
+/// whose own TCP port does not answer. Two: a dead endpoint will not recover
+/// by waiting, and the probe timeout already costs five seconds.
+const HEALTH_FAILURES_BEFORE_FAILOVER: u32 = 2;
+/// Direct TCP probe used to tell a dead endpoint from a degraded path. It is
+/// deliberately short: a healthy node answers in RTT, and this check must not
+/// double the watchdog's latency.
+const NODE_REACH_TIMEOUT_MS: u64 = 3000;
+/// Consecutive failed probes before switching away from a node that still
+/// answers TCP but cannot carry the probe. A DPI wave makes every node look
+/// like this at once, so rotation needs more patience than for a dead port:
+/// cycling restarts the core and drops every live connection for nothing.
+const HEALTH_DEGRADED_FAILURES_BEFORE_FAILOVER: u32 = 4;
+/// Minimum gap between automatic switches when the endpoint itself is dead.
+/// Rotation is cheap and a dead port will not recover by waiting; this only
+/// stops a tight loop when every candidate is down.
+const FAILOVER_NODE_DOWN_MIN_GAP: Duration = Duration::from_secs(15);
+/// Minimum gap for a degraded path. A DPI wave makes every node look broken
+/// at once, so the current one gets time to recover instead of restarting the
+/// core through the whole list.
+const FAILOVER_DEGRADED_MIN_GAP: Duration = Duration::from_secs(45);
 
 /// Generated runtime configs duplicate every credential. Keep only the file
 /// for the core that is about to start; remove the rest (after disconnect or
@@ -225,6 +261,15 @@ impl ConnStatus {
             Self::Error => "Ошибка",
         }
     }
+}
+
+/// Result of a successful core start. `Degraded` means the process is running
+/// and the local port is open, but traffic through the node failed the
+/// post-connect probe: the status stays `Connected` with a warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConnectOutcome {
+    Healthy,
+    Degraded(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,6 +514,20 @@ pub struct Inner {
     /// never query the same address twice.
     pub country_lookups: HashSet<String>,
     pub busy: HashSet<String>,
+    /// Last health-check failure per server id, used to keep a dead node out of
+    /// failover rotation for [`FAILOVER_COOLDOWN_MS`]. Not persisted.
+    pub failover_failures: HashMap<String, i64>,
+    /// When the watchdog last switched servers. Kept across reconnects so a
+    /// network-wide outage cannot rotate through every node in seconds.
+    /// Not persisted.
+    pub last_failover_at: Option<Instant>,
+    /// Server the running core was actually started with. Unlike
+    /// `config.active_server_id` (the row selected in the list), this is what
+    /// the exit traffic really uses.
+    pub connected_server_id: Option<String>,
+    /// Post-connect traffic probe is in flight; the UI shows "Проверяю
+    /// трафик…" instead of claiming the connection is healthy.
+    pub checking: bool,
     pub child: Option<tokio::process::Child>,
     pub pid: Option<u32>,
     pub connected_at: Option<i64>,
@@ -551,6 +610,8 @@ impl Inner {
             status: self.status,
             error: self.error.clone(),
             warning: self.warning.clone(),
+            connected_server_id: self.connected_server_id.clone(),
+            checking: self.checking,
             pings: self.pings.clone(),
             rtts: self.rtts.clone(),
             loading_pings: self.loading_pings.clone(),
@@ -574,12 +635,18 @@ impl Inner {
     }
 }
 
+/// Server the running core was started with; `None` when no core is running.
+/// The UI must prefer this over `config.active_server_id`, which is only the
+/// row selected in the list.
 #[derive(Clone)]
 pub struct Snapshot {
     pub config: AppConfig,
     pub status: ConnStatus,
     pub error: Option<String>,
     pub warning: Option<String>,
+    pub connected_server_id: Option<String>,
+    /// True while the post-connect traffic probe is in flight.
+    pub checking: bool,
     /// HTTP TTFB through the node (not RTT).
     pub pings: HashMap<String, Option<u32>>,
     /// Direct TCP RTT to the configured endpoint.
@@ -604,6 +671,24 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The server the running core is on. When nothing is connected this is
+    /// the selected row, which is what the title pill should show then.
+    pub fn connected_server(&self) -> Option<&Server> {
+        self.connected_server_id
+            .as_deref()
+            .and_then(|id| self.config.server(id))
+            .or_else(|| self.active_server())
+    }
+
+    /// Title/status text: the connect probe must not pretend to be done.
+    pub fn status_label(&self) -> &'static str {
+        if self.checking && self.status == ConnStatus::Connected {
+            "Проверяю трафик…"
+        } else {
+            self.status.label()
+        }
+    }
+
     /// Direct TCP RTT, if it has been measured.
     pub fn rtt(&self, id: &str) -> Option<u32> {
         self.rtts.get(id).copied().flatten()
@@ -966,6 +1051,10 @@ impl Engine {
             loading_pings: HashSet::new(),
             country_lookups: HashSet::new(),
             busy: HashSet::new(),
+            failover_failures: HashMap::new(),
+            last_failover_at: None,
+            connected_server_id: None,
+            checking: false,
             child: None,
             pid: None,
             connected_at: None,
@@ -1103,8 +1192,12 @@ impl Engine {
             };
             if auto_connect && has_active {
                 tokio::time::sleep(Duration::from_millis(400)).await;
-                if let Err(error) = connect_core(&inner, &ctx).await {
-                    push_log(&inner, &ctx, "app", Some("warn"), error);
+                match connect_core(&inner, &ctx).await {
+                    Ok(ConnectOutcome::Healthy) => {}
+                    Ok(ConnectOutcome::Degraded(message)) => {
+                        push_toast(&inner, &ctx, message, ToastKind::Warn);
+                    }
+                    Err(error) => push_log(&inner, &ctx, "app", Some("warn"), error),
                 }
             }
             refresh_stale_subscriptions(&inner, &ctx).await;
@@ -1344,13 +1437,26 @@ impl Engine {
     }
 
     pub fn connect(&self) {
+        self.connect_mode(false);
+    }
+
+    /// Reconnect while only the selected server changed. When a compatible
+    /// core is already running this flips the Clash selector in place instead
+    /// of stopping the core, so the local port and TUN adapter never drop.
+    fn connect_hot(&self) {
+        self.connect_mode(true);
+    }
+
+    fn connect_mode(&self, allow_hot: bool) {
         if self.lock().busy.contains("connection") {
             return;
         }
         self.set_busy("connection", true);
         {
             let mut guard = self.lock();
-            guard.status = ConnStatus::Connecting;
+            if !allow_hot {
+                guard.status = ConnStatus::Connecting;
+            }
             guard.error = None;
             guard.warning = None;
             guard.touch();
@@ -1359,10 +1465,16 @@ impl Engine {
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
         self.spawn(async move {
-            let result = connect_core(&inner, &ctx).await;
+            // Reassigned by the Windows TUN recovery below; on other targets
+            // the binding stays immutable.
+            #[allow(unused_mut)]
+            let mut result = if allow_hot {
+                switch_or_connect(&inner, &ctx).await
+            } else {
+                connect_core(&inner, &ctx).await
+            };
             #[cfg(target_os = "windows")]
-            let result = {
-                let mut result = result;
+            {
                 let tun_enabled = {
                     let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.config.settings.tun_enabled
@@ -1383,10 +1495,14 @@ impl Engine {
                     tokio::time::sleep(Duration::from_millis(700)).await;
                     result = connect_core(&inner, &ctx).await;
                 }
-                result
-            };
+            }
             match result {
-                Ok(()) => push_toast(&inner, &ctx, "Соединение установлено", ToastKind::Success),
+                Ok(ConnectOutcome::Healthy) => {
+                    push_toast(&inner, &ctx, "Соединение установлено", ToastKind::Success)
+                }
+                Ok(ConnectOutcome::Degraded(message)) => {
+                    push_toast(&inner, &ctx, message, ToastKind::Warn)
+                }
                 Err(error) => push_toast(&inner, &ctx, error, ToastKind::Error),
             }
             clear_busy(&inner, &ctx, "connection");
@@ -1663,7 +1779,7 @@ impl Engine {
     }
 
     pub fn set_active_server(&self, id: &str) {
-        let connected = {
+        let (connected, connecting) = {
             let mut guard = self.lock();
             if !guard.config.servers.iter().any(|server| server.id == id) {
                 return;
@@ -1676,13 +1792,18 @@ impl Engine {
                 push_toast(&self.inner, &self.ctx, error, ToastKind::Error);
                 return;
             }
-            matches!(
-                self.lock().status,
-                ConnStatus::Connected | ConnStatus::Connecting
+            let guard = self.lock();
+            (
+                guard.status == ConnStatus::Connected,
+                guard.status == ConnStatus::Connecting,
             )
         };
         self.ctx.request_repaint();
         if connected {
+            self.connect_hot();
+        } else if connecting {
+            // A full start is already building the core config; let it finish
+            // with the new selection instead of racing another restart.
             self.connect();
         }
     }
@@ -3251,6 +3372,8 @@ fn set_error(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context, message: String) ->
         guard.error = Some(message.clone());
         guard.pid = None;
         guard.connected_at = None;
+        guard.connected_server_id = None;
+        guard.checking = false;
         guard.active_core = None;
         guard.warning = None;
         guard.reset_traffic();
@@ -3545,6 +3668,8 @@ async fn stop_core(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context, silent: bool)
         guard.status = ConnStatus::Disconnected;
         guard.pid = None;
         guard.connected_at = None;
+        guard.connected_server_id = None;
+        guard.checking = false;
         guard.active_core = None;
         guard.error = None;
         guard.warning = None;
@@ -3944,6 +4069,354 @@ fn spawn_traffic_monitor(inner: Arc<Mutex<Inner>>, ctx: egui::Context, run_id: u
     });
 }
 
+fn is_health_warning(message: &str) -> bool {
+    message.starts_with("Узел «")
+        && (message.contains("не пропускает трафик")
+            || message.contains("трафик через него не идёт")
+            || message.contains("не отвечает"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HealthVerdict {
+    /// The endpoint did not answer a direct TCP connect.
+    NodeDown,
+    /// The endpoint answered, but traffic through it did not flow.
+    PathDegraded,
+    /// Reachability could not be measured (TUN intercepts direct connects,
+    /// UDP protocols have no TCP port), so only the end-to-end probe failed.
+    PathUnknown,
+}
+
+/// Probes the node directly, bypassing the tunnel. `None` means the answer
+/// would be meaningless: UDP protocols have no TCP port to probe, and with TUN
+/// up the local stack answers a plain connect itself.
+async fn node_reachability(server: &Server, tun_active: bool) -> Option<bool> {
+    if tun_active
+        || matches!(
+            server.protocol,
+            Protocol::Hysteria2 | Protocol::Tuic | Protocol::Masque
+        )
+        || server.transport == Transport::Kcp
+    {
+        return None;
+    }
+    Some(ping::tcp_rtt(server, NODE_REACH_TIMEOUT_MS).await.is_ok())
+}
+
+fn health_verdict(reachable: Option<bool>) -> HealthVerdict {
+    match reachable {
+        Some(false) => HealthVerdict::NodeDown,
+        Some(true) => HealthVerdict::PathDegraded,
+        None => HealthVerdict::PathUnknown,
+    }
+}
+
+fn health_failures_needed(verdict: HealthVerdict) -> u32 {
+    match verdict {
+        HealthVerdict::NodeDown => HEALTH_FAILURES_BEFORE_FAILOVER,
+        HealthVerdict::PathDegraded | HealthVerdict::PathUnknown => {
+            HEALTH_DEGRADED_FAILURES_BEFORE_FAILOVER
+        }
+    }
+}
+
+fn failover_min_gap(verdict: HealthVerdict) -> Duration {
+    match verdict {
+        HealthVerdict::NodeDown => FAILOVER_NODE_DOWN_MIN_GAP,
+        HealthVerdict::PathDegraded | HealthVerdict::PathUnknown => FAILOVER_DEGRADED_MIN_GAP,
+    }
+}
+
+fn health_warning(verdict: HealthVerdict, endpoint: &str, error: &str) -> String {
+    match verdict {
+        HealthVerdict::NodeDown => format!("Узел «{endpoint}» не отвечает: {error}"),
+        HealthVerdict::PathDegraded => {
+            format!("Узел «{endpoint}» доступен, но трафик через него не идёт: {error}")
+        }
+        HealthVerdict::PathUnknown => {
+            format!("Узел «{endpoint}» не пропускает трафик: {error}")
+        }
+    }
+}
+
+/// «US · VLESS (us1.dlspeed.ru:2053)» — the display names alone cannot tell
+/// the 443 entry from the alternate-port one, and the failover log must show
+/// which endpoint it left and which one it picked.
+fn endpoint_label(server: &Server) -> String {
+    format!(
+        "{} ({}:{})",
+        server.display_name(),
+        server.address,
+        server.port
+    )
+}
+
+/// Periodically probes the tunnel through the local HTTP port. Before
+/// failing over it checks whether the endpoint itself answers TCP, so a
+/// DPI-degraded path is reported as such and does not rotate the whole list
+/// in seconds. The task is bound to `run_id`, so a manual disconnect or a new
+/// connection stops it naturally.
+fn spawn_health_watchdog(
+    inner: Arc<Mutex<Inner>>,
+    ctx: egui::Context,
+    run_id: u64,
+    initial_failures: u32,
+) {
+    tokio::spawn(async move {
+        let mut down_failures = 0u32;
+        let mut degraded_failures = u32::from(initial_failures > 0);
+        let mut degraded_logged = false;
+        let mut no_candidates_logged = false;
+        loop {
+            tokio::time::sleep(HEALTH_WATCHDOG_INTERVAL).await;
+            let (port, test_url, endpoint, server, tun_active) = {
+                let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+                    return;
+                }
+                // A manual connect/disconnect owns the connection right now,
+                // and a disabled watchdog must pick up the setting without a
+                // core restart.
+                if guard.busy.contains("connection") || !guard.config.settings.auto_failover {
+                    continue;
+                }
+                let Some(server) = guard.config.active_server().cloned() else {
+                    continue;
+                };
+                (
+                    guard.config.settings.effective_http_port(),
+                    guard.config.settings.test_url.clone(),
+                    endpoint_label(&server),
+                    server,
+                    guard.config.settings.tun_active(),
+                )
+            };
+            let result = ping::http_proxy_ttfb(port, &test_url, HEALTH_WATCHDOG_TIMEOUT_MS).await;
+            let error = {
+                let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        down_failures = 0;
+                        degraded_failures = 0;
+                        degraded_logged = false;
+                        if guard.warning.as_deref().is_some_and(is_health_warning) {
+                            guard.warning = None;
+                            guard.touch();
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        // The active server may have changed while the probe
+                        // was in flight (a manual switch, for example).
+                        if guard.config.active_server_id.as_deref() != Some(server.id.as_str()) {
+                            continue;
+                        }
+                        error
+                    }
+                }
+            };
+
+            // The end-to-end probe failed. Separately check the endpoint:
+            // a dead port and a blocked path need different reactions.
+            let verdict = health_verdict(node_reachability(&server, tun_active).await);
+            let needed = health_failures_needed(verdict);
+            let (failures, threshold_reached) = {
+                let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+                    return;
+                }
+                if guard.config.active_server_id.as_deref() != Some(server.id.as_str()) {
+                    continue;
+                }
+                match verdict {
+                    HealthVerdict::NodeDown => {
+                        down_failures = down_failures.saturating_add(1);
+                        degraded_failures = 0;
+                        (down_failures, down_failures >= needed)
+                    }
+                    HealthVerdict::PathDegraded | HealthVerdict::PathUnknown => {
+                        degraded_failures = degraded_failures.saturating_add(1);
+                        down_failures = 0;
+                        (degraded_failures, degraded_failures >= needed)
+                    }
+                }
+            };
+            if !threshold_reached {
+                // Show a degraded path right away, but keep checking: DPI
+                // waves usually clear without a reconnect.
+                if matches!(
+                    verdict,
+                    HealthVerdict::PathDegraded | HealthVerdict::PathUnknown
+                ) && !degraded_logged
+                {
+                    degraded_logged = true;
+                    let message = health_warning(verdict, &endpoint, &error);
+                    {
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.run_id == run_id && guard.status == ConnStatus::Connected {
+                            guard.warning = Some(message.clone());
+                            guard.touch();
+                        }
+                    }
+                    push_log(
+                        &inner,
+                        &ctx,
+                        "app",
+                        Some("warn"),
+                        format!("{message} (попытка {failures} из {needed})"),
+                    );
+                    ctx.request_repaint();
+                }
+                continue;
+            }
+            down_failures = 0;
+            degraded_failures = 0;
+            degraded_logged = false;
+            if failover_to_next(
+                &inner,
+                &ctx,
+                run_id,
+                &error,
+                &mut no_candidates_logged,
+                verdict,
+            )
+            .await
+            {
+                return;
+            }
+        }
+    });
+}
+
+async fn failover_to_next(
+    inner: &Arc<Mutex<Inner>>,
+    ctx: &egui::Context,
+    run_id: u64,
+    probe_error: &str,
+    no_candidates_logged: &mut bool,
+    verdict: HealthVerdict,
+) -> bool {
+    let message = {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+            return false;
+        }
+        if guard.busy.contains("connection") || !guard.config.settings.auto_failover {
+            return false;
+        }
+        // One switch per run is not enough, but switching every few seconds
+        // during a provider-wide outage only restarts the core in a loop.
+        if guard
+            .last_failover_at
+            .is_some_and(|at| at.elapsed() < failover_min_gap(verdict))
+        {
+            return false;
+        }
+        let Some(current_id) = guard.config.active_server_id.clone() else {
+            return false;
+        };
+        let current = guard
+            .config
+            .server(&current_id)
+            .map(endpoint_label)
+            .unwrap_or_else(|| current_id.clone());
+        let now = now_ms();
+        guard.failover_failures.insert(current_id.clone(), now);
+        let next = next_server(
+            &guard.config.servers,
+            &current_id,
+            &guard.failover_failures,
+            now,
+            FAILOVER_COOLDOWN_MS,
+        )
+        .map(|server| (server.id.clone(), endpoint_label(server)));
+        let Some((next_id, next_name)) = next else {
+            drop(guard);
+            if !*no_candidates_logged {
+                *no_candidates_logged = true;
+                let why = match verdict {
+                    HealthVerdict::NodeDown => "не отвечает",
+                    HealthVerdict::PathDegraded => "доступен, но трафик не идёт",
+                    HealthVerdict::PathUnknown => "не пропускает трафик",
+                };
+                push_log(
+                    inner,
+                    ctx,
+                    "app",
+                    Some("warn"),
+                    format!("Узел «{current}» {why}, но запасных узлов нет"),
+                );
+            }
+            return false;
+        };
+        guard.config.active_server_id = Some(next_id);
+        if let Err(error) = guard.persist() {
+            guard.config.active_server_id = Some(current_id);
+            drop(guard);
+            push_log(inner, ctx, "app", Some("error"), error.clone());
+            push_toast(inner, ctx, error, ToastKind::Error);
+            return false;
+        }
+        guard.status = ConnStatus::Connecting;
+        guard.error = None;
+        guard.warning = None;
+        guard.last_failover_at = Some(Instant::now());
+        guard.busy.insert("connection".to_string());
+        guard.touch();
+        match verdict {
+            HealthVerdict::NodeDown => {
+                format!("Узел «{current}» не отвечает — переключаюсь на «{next_name}»")
+            }
+            HealthVerdict::PathDegraded => format!(
+                "Узел «{current}» доступен, но трафик через него не идёт — переключаюсь на «{next_name}»"
+            ),
+            HealthVerdict::PathUnknown => format!(
+                "Узел «{current}» не пропускает трафик — переключаюсь на «{next_name}»"
+            ),
+        }
+    };
+    ctx.request_repaint();
+    push_log(
+        inner,
+        ctx,
+        "app",
+        Some("warn"),
+        format!("{message} ({probe_error})"),
+    );
+    push_toast(inner, ctx, &message, ToastKind::Warn);
+    // Prefer flipping the selector in the running core: no local port drop,
+    // no TUN re-create, and the current watchdog can keep running.
+    if let Some(result) = try_hot_switch(inner, ctx).await {
+        match result {
+            Ok(ConnectOutcome::Healthy) => {}
+            Ok(ConnectOutcome::Degraded(message)) => {
+                push_toast(inner, ctx, message, ToastKind::Warn);
+            }
+            Err(error) => {
+                push_log(inner, ctx, "app", Some("error"), error.clone());
+                push_toast(inner, ctx, error, ToastKind::Error);
+            }
+        }
+        clear_busy(inner, ctx, "connection");
+        return false;
+    }
+    match connect_core(inner, ctx).await {
+        Ok(ConnectOutcome::Healthy) => {}
+        Ok(ConnectOutcome::Degraded(message)) => {
+            push_toast(inner, ctx, message, ToastKind::Warn);
+        }
+        Err(error) => {
+            push_log(inner, ctx, "app", Some("error"), error.clone());
+            push_toast(inner, ctx, error, ToastKind::Error);
+        }
+    }
+    clear_busy(inner, ctx, "connection");
+    true
+}
+
 fn recent_tun_conflict(logs: &VecDeque<LogEntry>) -> bool {
     logs.iter().rev().take(16).any(|entry| {
         entry.source == "core"
@@ -3990,6 +4463,8 @@ fn spawn_monitor(inner: Arc<Mutex<Inner>>, ctx: egui::Context, run_id: u64) {
                         guard.child = None;
                         guard.pid = None;
                         guard.connected_at = None;
+                        guard.connected_server_id = None;
+                        guard.checking = false;
                         guard.active_core = None;
                         guard.status = ConnStatus::Error;
                         let message = unexpected_exit_message(&code, guard.logs.entries());
@@ -4048,7 +4523,139 @@ fn write_runtime_config(
     Ok(file)
 }
 
-async fn connect_core(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context) -> Result<(), String> {
+/// Switch to the selected server inside the already running core. Returns
+/// `None` when a hot switch is impossible, in which case the caller must do a
+/// full stop/start.
+async fn try_hot_switch(
+    inner: &Arc<Mutex<Inner>>,
+    ctx: &egui::Context,
+) -> Option<Result<ConnectOutcome, String>> {
+    let (target_id, target_name, http_port, api_port, secret, test_url) = {
+        let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.config.settings.core.is_singbox_like()
+            || guard.config.settings.auto_select
+            || guard.pid.is_none()
+        {
+            return None;
+        }
+        let target_id = guard.config.active_server_id.clone()?;
+        if guard.connected_server_id.as_deref() == Some(target_id.as_str()) {
+            return None;
+        }
+        let server = guard.config.server(&target_id)?;
+        (
+            target_id,
+            endpoint_label(server),
+            guard.config.settings.effective_http_port(),
+            guard.config.settings.clash_api_port,
+            guard.config.settings.clash_api_secret.clone(),
+            guard.config.settings.test_url.clone(),
+        )
+    };
+    {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.checking = true;
+        guard.error = None;
+        guard.warning = None;
+        guard.touch();
+    }
+    ctx.request_repaint();
+    push_log(
+        inner,
+        ctx,
+        "app",
+        Some("info"),
+        format!("Переключаю выход на «{target_name}»"),
+    );
+
+    if let Err(error) = ping::clash_select(api_port, &secret, &target_id).await {
+        {
+            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.checking = false;
+            guard.touch();
+        }
+        push_log(
+            inner,
+            ctx,
+            "app",
+            Some("warn"),
+            format!("Быстрое переключение недоступно ({error}) — перезапускаю ядро"),
+        );
+        return None;
+    }
+    // The old sockets keep the old exit IP until they are closed.
+    let _ = ping::clash_close_connections(api_port, &secret).await;
+    {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.connected_server_id = Some(target_id.clone());
+        guard.status = ConnStatus::Connected;
+        guard.touch();
+    }
+    ctx.request_repaint();
+
+    let health = ping::http_proxy_probe(http_port, &test_url, HEALTH_CHECK_TIMEOUT_MS).await;
+    let degraded = {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.checking = false;
+        let degraded = match health {
+            Ok(_) => {
+                guard.warning = None;
+                guard.failover_failures.remove(&target_id);
+                None
+            }
+            Err(error) => {
+                let message = health_warning(HealthVerdict::PathUnknown, &target_name, &error);
+                guard.warning = Some(message.clone());
+                Some(message)
+            }
+        };
+        guard.touch();
+        degraded
+    };
+    match degraded {
+        Some(message) => {
+            push_log(inner, ctx, "app", Some("warn"), message.clone());
+            ctx.request_repaint();
+            Some(Ok(ConnectOutcome::Degraded(message)))
+        }
+        None => {
+            push_log(
+                inner,
+                ctx,
+                "app",
+                Some("info"),
+                format!("Переключено: {target_name}"),
+            );
+            ctx.request_repaint();
+            Some(Ok(ConnectOutcome::Healthy))
+        }
+    }
+}
+
+/// Preferred connect path: hot switch when the core is already running, full
+/// restart otherwise.
+async fn switch_or_connect(
+    inner: &Arc<Mutex<Inner>>,
+    ctx: &egui::Context,
+) -> Result<ConnectOutcome, String> {
+    if let Some(result) = try_hot_switch(inner, ctx).await {
+        return result;
+    }
+    {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.status = ConnStatus::Connecting;
+        guard.checking = false;
+        guard.error = None;
+        guard.warning = None;
+        guard.touch();
+    }
+    connect_core(inner, ctx).await
+}
+
+async fn connect_core(
+    inner: &Arc<Mutex<Inner>>,
+    ctx: &egui::Context,
+) -> Result<ConnectOutcome, String> {
     stop_core(inner, ctx, true).await;
     let (config, data_dir) = {
         let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -4219,7 +4826,7 @@ async fn connect_core(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context) -> Result<
     ctx.request_repaint();
     let active_name = config
         .server(&active_id)
-        .map(Server::display_name)
+        .map(endpoint_label)
         .unwrap_or_default();
     push_log(
         inner,
@@ -4368,6 +4975,8 @@ async fn connect_core(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context) -> Result<
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.status = ConnStatus::Connected;
         guard.connected_at = Some(now_ms());
+        guard.connected_server_id = Some(active_id.clone());
+        guard.checking = true;
         guard.pid = pid;
         guard.error = None;
         guard.warning = warning;
@@ -4375,16 +4984,90 @@ async fn connect_core(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context) -> Result<
         guard.reset_traffic();
         guard.touch();
     }
-    push_log(
-        inner,
-        ctx,
-        "app",
-        Some("info"),
-        format!("Подключено: {active_name}"),
-    );
+
+    // A listening local port only proves that the core started. The provider
+    // can accept the TCP handshake and then drop TLS, so verify real traffic
+    // through the node before reporting a healthy connection.
+    let health = ping::http_proxy_probe(
+        settings.effective_http_port(),
+        &settings.test_url,
+        HEALTH_CHECK_TIMEOUT_MS,
+    )
+    .await;
+    let health_error = health.err();
+    // The probe cannot tell a dead endpoint from a blocked path. Check the
+    // endpoint directly so the journal and the UI name the real state.
+    let verdict = match (&health_error, config.server(&active_id)) {
+        (Some(_), Some(server)) => Some(health_verdict(
+            node_reachability(server, settings.tun_active()).await,
+        )),
+        (Some(_), None) => Some(HealthVerdict::PathUnknown),
+        (None, _) => None,
+    };
+    let degraded = {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        // The core can exit, or a newer run can replace this one, while the
+        // probe is in flight. In that case the result says nothing about the
+        // current state and must not be attached to it.
+        if guard.run_id != run_id {
+            return Ok(ConnectOutcome::Healthy);
+        }
+        if guard.status != ConnStatus::Connected {
+            return Err(guard
+                .error
+                .clone()
+                .unwrap_or_else(|| "Соединение прервано".to_string()));
+        }
+        guard.checking = false;
+        match (&health_error, verdict) {
+            (Some(error), Some(verdict)) => {
+                let message = health_warning(verdict, &active_name, error);
+                guard.warning = Some(message.clone());
+                guard.touch();
+                Some((message, verdict))
+            }
+            _ => {
+                guard.failover_failures.remove(&active_id);
+                None
+            }
+        }
+    };
+    match &degraded {
+        Some((message, verdict)) => {
+            let suffix = match verdict {
+                HealthVerdict::NodeDown => "",
+                HealthVerdict::PathDegraded | HealthVerdict::PathUnknown => {
+                    ". Статус: подключено, но трафик не идёт"
+                }
+            };
+            push_log(
+                inner,
+                ctx,
+                "app",
+                Some("warn"),
+                format!("{message}{suffix}"),
+            )
+        }
+        None => push_log(
+            inner,
+            ctx,
+            "app",
+            Some("info"),
+            format!("Подключено: {active_name}"),
+        ),
+    }
     spawn_traffic_monitor(inner.clone(), ctx.clone(), run_id);
+    spawn_health_watchdog(
+        inner.clone(),
+        ctx.clone(),
+        run_id,
+        u32::from(degraded.is_some()),
+    );
     ctx.request_repaint();
-    Ok(())
+    match degraded {
+        Some((message, _)) => Ok(ConnectOutcome::Degraded(message)),
+        None => Ok(ConnectOutcome::Healthy),
+    }
 }
 
 struct PingSample {
@@ -4677,5 +5360,53 @@ mod tests {
 
         journal.clear();
         assert!(journal.shared().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn dead_endpoint_rotates_sooner_than_a_degraded_path() {
+        assert_eq!(health_verdict(Some(false)), HealthVerdict::NodeDown);
+        assert_eq!(
+            health_failures_needed(HealthVerdict::NodeDown),
+            HEALTH_FAILURES_BEFORE_FAILOVER
+        );
+
+        // A reachable endpoint that cannot carry the probe, and UDP protocols
+        // where a TCP probe proves nothing, are both "path", not "down".
+        assert_eq!(health_verdict(Some(true)), HealthVerdict::PathDegraded);
+        assert_eq!(health_verdict(None), HealthVerdict::PathUnknown);
+        assert!(
+            health_failures_needed(HealthVerdict::PathDegraded)
+                > health_failures_needed(HealthVerdict::NodeDown)
+        );
+        assert_eq!(
+            health_failures_needed(HealthVerdict::PathUnknown),
+            health_failures_needed(HealthVerdict::PathDegraded)
+        );
+        assert!(
+            failover_min_gap(HealthVerdict::PathDegraded)
+                > failover_min_gap(HealthVerdict::NodeDown)
+        );
+    }
+
+    #[test]
+    fn warnings_name_the_real_failure() {
+        let down = health_warning(HealthVerdict::NodeDown, "DE", "таймаут");
+        let degraded = health_warning(HealthVerdict::PathDegraded, "DE", "EOF");
+        let unknown = health_warning(HealthVerdict::PathUnknown, "DE", "EOF");
+        assert!(down.contains("не отвечает"), "{down}");
+        assert!(degraded.contains("доступен"), "{degraded}");
+        assert!(degraded.contains("трафик"), "{degraded}");
+        assert!(unknown.contains("не пропускает"), "{unknown}");
+        assert!(is_health_warning(&down));
+        assert!(is_health_warning(&degraded));
+        assert!(is_health_warning(&unknown));
+        assert!(!is_health_warning(
+            "Не удалось включить системный прокси: отказ"
+        ));
     }
 }

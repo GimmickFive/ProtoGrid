@@ -1754,12 +1754,12 @@ fn sidebar(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, colla
             ui.painter().text(
                 egui::pos2(rect.left() + 28.0, rect.top() + 13.0),
                 Align2::LEFT_CENTER,
-                snapshot.status.label(),
+                snapshot.status_label(),
                 medium_font(12.0),
                 p.text,
             );
             let subtitle = snapshot
-                .active_server()
+                .connected_server()
                 .map(|server| {
                     let ping = snapshot
                         .rtt(&server.id)
@@ -1795,7 +1795,7 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 fn status_pill(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) -> egui::Response {
-    let label = snapshot.status.label();
+    let label = snapshot.status_label();
     let core = snapshot
         .core(snapshot.config.settings.core)
         .and_then(|info| info.version.as_deref())
@@ -1848,14 +1848,11 @@ fn status_pill(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) -> egui::Response 
 }
 
 fn server_pill(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) -> egui::Response {
-    let name = snapshot
-        .active_server()
+    let connected = snapshot.connected_server();
+    let name = connected
         .map(|server| truncate(&server.display_name(), 18))
         .unwrap_or_else(|| "Выберите сервер".into());
-    let badge = snapshot
-        .active_server()
-        .map(server_badge)
-        .unwrap_or_else(|| "—".into());
+    let badge = connected.map(server_badge).unwrap_or_else(|| "—".into());
     let font = medium_font(12.5);
     let width = 9.0 + 26.0 + 8.0 + measure(ui, &name, font.clone()).min(170.0) + 8.0 + 14.0 + 9.0;
     let (rect, response) =
@@ -6325,6 +6322,16 @@ fn settings_connection(
             set_row(
                 ui,
                 p,
+                "Блокировать QUIC",
+                "UDP/443 не пойдёт в туннель: браузеры сразу используют TCP. \
+                 Защищает от утечки реального IP, когда сервер отклоняет QUIC",
+                |ui| {
+                    switch(ui, p, &mut draft.block_quic);
+                },
+            );
+            set_row(
+                ui,
+                p,
                 "Автозапуск",
                 "Запускать ProtoGrid при входе в систему",
                 |ui| {
@@ -6541,6 +6548,15 @@ fn settings_dns(
                 "urltest: выбирать узел с минимальным HTTP TTFB",
                 |ui| {
                     switch(ui, p, &mut draft.auto_select);
+                },
+            );
+            set_row(
+                ui,
+                p,
+                "Авто-фейловер",
+                "Переключаться на следующий узел, если текущий не отвечает или не пропускает трафик",
+                |ui| {
+                    switch(ui, p, &mut draft.auto_failover);
                 },
             );
             set_row(
