@@ -4,6 +4,7 @@
 //! data model and renders configuration files for sing-box and Xray.
 
 pub mod clash;
+pub mod failover;
 pub mod geo;
 pub mod link;
 pub mod model;

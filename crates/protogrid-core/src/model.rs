@@ -637,7 +637,19 @@ pub struct Settings {
     pub auto_connect: bool,
     pub auto_update_subscriptions: bool,
     pub auto_select: bool,
+    /// Switch to the next saved server when the current one stops passing
+    /// traffic. Deliberately not part of `network_eq`: toggling it must not
+    /// restart the running core.
+    pub auto_failover: bool,
     pub fake_dns: bool,
+    /// Отклонять QUIC (UDP/443) для трафика, который иначе ушёл бы в туннель.
+    ///
+    /// Нужно из-за `flow=xtls-rprx-vision`: сервер намеренно отклоняет UDP/443
+    /// (`XTLS rejected UDP/443 traffic`, XTLS/Xray-core#7335), а клиент после
+    /// отказа может отправить тот же поток напрямую — реальный IP утекает.
+    /// С включённым правилом браузер сразу уходит на TCP через прокси.
+    /// Прямые (direct) правила проверяются раньше, поэтому их QUIC не страдает.
+    pub block_quic: bool,
     pub singbox_path: String,
     pub xray_path: String,
     /// Path to ProtoGrid-core. Kept separate from `singbox_path`.
@@ -669,7 +681,9 @@ impl Default for Settings {
             auto_connect: false,
             auto_update_subscriptions: true,
             auto_select: false,
+            auto_failover: true,
             fake_dns: false,
+            block_quic: true,
             singbox_path: String::new(),
             xray_path: String::new(),
             protogrid_path: String::new(),
@@ -740,6 +754,8 @@ impl Settings {
         self.xray_path = self.xray_path.trim().to_string();
         self.protogrid_path = self.protogrid_path.trim().to_string();
         self.protogrid_lite_path = self.protogrid_lite_path.trim().to_string();
+        // `auto_failover` is a plain boolean: there is nothing to clamp, and it
+        // must stay out of `network_eq` so toggling it never restarts the core.
     }
 
     /// Fields that require a core restart when changed.
@@ -761,6 +777,7 @@ impl Settings {
             && self.final_action == other.final_action
             && self.auto_select == other.auto_select
             && self.fake_dns == other.fake_dns
+            && self.block_quic == other.block_quic
     }
 }
 
@@ -1472,6 +1489,21 @@ mod tests {
         assert!(settings.tun_active());
         settings.core = CoreKind::Xray;
         assert!(!settings.tun_active());
+    }
+
+    #[test]
+    fn auto_failover_defaults_on_and_keeps_the_core_running() {
+        let settings = Settings::default();
+        assert!(settings.auto_failover);
+
+        // Configs written before the field existed must get the default.
+        let parsed: Settings = serde_json::from_str(r#"{"auto_select":false}"#).unwrap();
+        assert!(parsed.auto_failover);
+
+        // Toggling it is not a network change, so no core restart is needed.
+        let mut changed = settings.clone();
+        changed.auto_failover = false;
+        assert!(settings.network_eq(&changed));
     }
 
     #[test]

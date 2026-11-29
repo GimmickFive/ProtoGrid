@@ -104,6 +104,13 @@ pub async fn http_proxy_ttfb(http_port: u16, url: &str, timeout_ms: u64) -> Resu
     median(samples).ok_or_else(|| last_error.unwrap_or_else(|| "нет ответа".into()))
 }
 
+/// One-shot probe used right after a core start. The three-sample median is
+/// right for the latency column, but three timeouts (3 × 9 s) make a failed
+/// switch feel frozen; the watchdog already retries on its own interval.
+pub async fn http_proxy_probe(http_port: u16, url: &str, timeout_ms: u64) -> Result<u32, String> {
+    http_proxy_once(http_port, url, timeout_ms).await
+}
+
 async fn http_proxy_once(http_port: u16, url: &str, timeout_ms: u64) -> Result<u32, String> {
     let proxy = format!("http://127.0.0.1:{http_port}");
     let client = reqwest::Client::builder()
@@ -182,6 +189,64 @@ async fn clash_delay_once(
         .and_then(|v| v.as_u64())
         .map(|delay| delay.min(u32::MAX as u64) as u32)
         .ok_or_else(|| "Clash API не вернул задержку".into())
+}
+
+/// Point the running core's `selector` at another outbound without a restart.
+/// `singbox::build_config` names the selector `proxy` and every outbound after
+/// its server id, so switching is a single Clash API PUT. The local mixed port,
+/// DNS cache and TUN adapter stay untouched.
+pub async fn clash_select(api_port: u16, secret: &str, tag: &str) -> Result<(), String> {
+    let client = clash_client(3000)?;
+    let endpoint = format!("http://127.0.0.1:{api_port}/proxies/proxy");
+    let mut request = client
+        .put(endpoint)
+        .json(&serde_json::json!({ "name": tag }));
+    if !secret.is_empty() {
+        request = request.bearer_auth(secret);
+    }
+    let response = request.send().await.map_err(|e| format!("{e}"))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let message = response
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(message)
+}
+
+/// Drop connections that still go through the previous outbound. Without this
+/// the browser keeps its old HTTP/2 sockets and shows the old exit IP for a
+/// while after `clash_select`.
+pub async fn clash_close_connections(api_port: u16, secret: &str) -> Result<(), String> {
+    let client = clash_client(3000)?;
+    let endpoint = format!("http://127.0.0.1:{api_port}/connections");
+    let mut request = client.delete(endpoint);
+    if !secret.is_empty() {
+        request = request.bearer_auth(secret);
+    }
+    let response = request.send().await.map_err(|e| format!("{e}"))?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", response.status()))
+    }
+}
+
+fn clash_client(timeout_ms: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|e| format!("клиент: {e}"))
 }
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use serde_json::{json, Map, Value};
 
 use crate::model::{
@@ -64,6 +66,7 @@ pub fn build_config(
     ];
 
     let mut outbounds = Vec::new();
+    let mut outbound_servers: Vec<&Server> = Vec::new();
     if settings.auto_select {
         let mut valid_servers = Vec::new();
         for server in servers {
@@ -78,9 +81,11 @@ pub fn build_config(
         }
         for (index, server) in valid_servers.iter().enumerate() {
             outbounds.push(xray_outbound(server, &format!("srv-{index}"))?);
+            outbound_servers.push(*server);
         }
     } else {
         outbounds.push(xray_outbound(active, "proxy")?);
+        outbound_servers.push(active);
     }
     outbounds.push(json!({"tag": "direct", "protocol": "freedom"}));
     outbounds.push(json!({"tag": "block", "protocol": "blackhole"}));
@@ -94,6 +99,16 @@ pub fn build_config(
         if let Some(value) = route_rule(rule) {
             route_rules.push(value);
         }
+    }
+    // Тот же смысл, что и в sing-box: не даём QUIC уйти мимо туннеля, когда
+    // сервер с vision отклоняет UDP/443 (XTLS/Xray-core#7335).
+    if settings.block_quic && settings.final_action == RuleAction::Proxy {
+        route_rules.push(json!({
+            "type": "field",
+            "network": "udp",
+            "port": "443",
+            "outboundTag": "block",
+        }));
     }
     match settings.final_action {
         RuleAction::Proxy => {}
@@ -123,12 +138,47 @@ pub fn build_config(
         settings.dns_remote.trim().to_string()
     };
 
+    // The proxy endpoint's own hostname must be resolved by the system, not by
+    // the remote DoH server: that query would be routed through the outbound
+    // whose address is still unknown. Xray has no per-outbound
+    // `domain_resolver` like sing-box, so pin the node hostnames to the local
+    // resolver through `dns.servers[].domains`.
+    let mut node_domains: Vec<String> = Vec::new();
+    for server in outbound_servers {
+        let host = server
+            .address
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if host.is_empty() || host.parse::<IpAddr>().is_ok() {
+            continue;
+        }
+        let host = host.to_ascii_lowercase();
+        if !node_domains.contains(&host) {
+            node_domains.push(host);
+        }
+    }
+    let mut dns_servers = Vec::new();
+    if !node_domains.is_empty() {
+        let domains: Vec<String> = node_domains
+            .iter()
+            .map(|host| format!("full:{host}"))
+            .collect();
+        dns_servers.push(json!({
+            "address": "localhost",
+            "domains": domains,
+            "skipFallback": true,
+        }));
+    }
+    dns_servers.push(json!(dns_remote));
+    dns_servers.push(json!("localhost"));
+
     let mut config = json!({
         "log": {
             "loglevel": xray_log_level(&settings.log_level),
         },
         "dns": {
-            "servers": [dns_remote, "localhost"],
+            "servers": dns_servers,
             "queryStrategy": query_strategy,
         },
         "inbounds": inbounds,
@@ -704,6 +754,80 @@ mod tests {
         assert_eq!(config["routing"]["rules"][0]["outboundTag"], "direct");
         let text = serde_json::to_string(&config).unwrap();
         assert!(text.contains("geosite:category-ads-all"));
+    }
+
+    #[test]
+    fn block_quic_routes_udp_443_to_block() {
+        let config = build_config(&[sample_server()], "srv-1", &Settings::default(), &[]).unwrap();
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        let pos = rules
+            .iter()
+            .position(|rule| {
+                rule["outboundTag"] == "block" && rule["network"] == "udp" && rule["port"] == "443"
+            })
+            .expect("правило block на udp/443");
+        assert_eq!(
+            pos,
+            rules.len() - 1,
+            "правило должно стоять последним: final_action=proxy"
+        );
+
+        let off = Settings {
+            block_quic: false,
+            ..Default::default()
+        };
+        let config = build_config(&[sample_server()], "srv-1", &off, &[]).unwrap();
+        assert!(!config["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["port"] == "443"));
+
+        let direct = Settings {
+            final_action: RuleAction::Direct,
+            ..Default::default()
+        };
+        let config = build_config(&[sample_server()], "srv-1", &direct, &[]).unwrap();
+        assert!(!config["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["port"] == "443"));
+    }
+
+    #[test]
+    fn node_domain_uses_local_dns_resolver() {
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &Settings::default(),
+            &default_rules(),
+        )
+        .unwrap();
+        let servers = config["dns"]["servers"].as_array().unwrap();
+        let local = servers
+            .iter()
+            .find(|server| server["address"] == "localhost")
+            .expect("узел должен резолвиться локально");
+        assert!(local["domains"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("full:example.com")));
+
+        let mut ip_server = sample_server();
+        ip_server.address = "203.0.113.10".into();
+        let config = build_config(
+            &[ip_server],
+            "srv-1",
+            &Settings::default(),
+            &default_rules(),
+        )
+        .unwrap();
+        assert!(config["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|server| server["domains"].is_null()));
     }
 
     #[test]

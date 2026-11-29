@@ -148,6 +148,17 @@ pub fn build_config_with_capabilities(
             route_rules.push(value);
         }
     }
+    // QUIC (UDP/443) режем только для того трафика, который иначе ушёл бы в
+    // прокси: с vision сервер отклоняет UDP/443, и клиент рискует выпустить
+    // поток напрямую (реальный IP). Пользовательские direct-правила стоят
+    // выше, поэтому их QUIC продолжает работать.
+    if settings.block_quic && settings.final_action == RuleAction::Proxy {
+        route_rules.push(json!({
+            "network": ["udp"],
+            "port": [443],
+            "action": "reject",
+        }));
+    }
 
     let final_tag = match settings.final_action {
         RuleAction::Proxy => "proxy",
@@ -636,6 +647,13 @@ fn outbound(server: &Server, capabilities: CoreCapabilities) -> Result<Value, St
     if server.protocol == Protocol::Vless && !server.flow.trim().is_empty() {
         object["flow"] = json!(server.flow.trim());
     }
+    // The node address must not be resolved through the remote DoH server:
+    // that DoH query itself is routed through this outbound, so it would wait
+    // for a connection that cannot be established until the address is known.
+    // `dns-local` is the system resolver, same as `route.default_domain_resolver`.
+    if !address.is_empty() && address.parse::<IpAddr>().is_err() {
+        object["domain_resolver"] = json!("dns-local");
+    }
     if server.protocol == Protocol::Vless {
         object["packet_encoding"] = json!("xudp");
     }
@@ -983,6 +1001,45 @@ mod tests {
     }
 
     #[test]
+    fn domain_node_uses_local_dns_resolver() {
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &Settings::default(),
+            &[],
+            Some("1.14.4"),
+            None,
+        )
+        .unwrap();
+        let outbound = config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|outbound| outbound["tag"] == "srv-1")
+            .unwrap();
+        assert_eq!(outbound["domain_resolver"], "dns-local");
+
+        let mut ip_server = sample_server();
+        ip_server.address = "203.0.113.10".into();
+        let config = build_config(
+            &[ip_server],
+            "srv-1",
+            &Settings::default(),
+            &[],
+            Some("1.14.4"),
+            None,
+        )
+        .unwrap();
+        let outbound = config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|outbound| outbound["tag"] == "srv-1")
+            .unwrap();
+        assert!(outbound.get("domain_resolver").is_none());
+    }
+
+    #[test]
     fn clash_api_uses_per_run_secret() {
         let settings = Settings {
             clash_api_secret: "local-secret".into(),
@@ -1107,6 +1164,81 @@ mod tests {
             .unwrap();
         assert_eq!(outbound["transport"]["type"], "xhttp");
         assert_eq!(outbound["transport"]["mode"], "packet-up");
+    }
+
+    #[test]
+    fn block_quic_rejects_udp_443_only_before_proxy_final() {
+        // по умолчанию включено: QUIC не должен утекать мимо туннеля
+        let settings = Settings::default();
+        assert!(settings.block_quic);
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &settings,
+            &default_rules(),
+            Some("1.14.4"),
+            None,
+        )
+        .unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+        let quic = rules
+            .iter()
+            .position(|rule| {
+                rule["action"] == "reject"
+                    && rule["network"]
+                        .as_array()
+                        .is_some_and(|n| n.iter().any(|v| v == "udp"))
+                    && rule["port"]
+                        .as_array()
+                        .is_some_and(|p| p.iter().any(|v| v == 443))
+            })
+            .expect("правило reject на udp/443");
+        let last_user_rule = rules
+            .iter()
+            .rposition(|rule| rule["rule_set"].is_array())
+            .unwrap();
+        assert!(
+            quic > last_user_rule,
+            "QUIC-правило должно идти после пользовательских правил, чтобы direct-домены не страдали"
+        );
+        assert_eq!(
+            rules.last().unwrap()["action"],
+            "reject",
+            "правило должно стоять последним перед final"
+        );
+
+        // при final=direct весь остаток и так идёт напрямую — блокировать нечего
+        let direct = Settings {
+            final_action: RuleAction::Direct,
+            ..Default::default()
+        };
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &direct,
+            &[],
+            Some("1.14.4"),
+            None,
+        )
+        .unwrap();
+        assert!(!config["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["port"].is_array()));
+
+        // выключено пользователем — правила нет
+        let off = Settings {
+            block_quic: false,
+            ..Default::default()
+        };
+        let config =
+            build_config(&[sample_server()], "srv-1", &off, &[], Some("1.14.4"), None).unwrap();
+        assert!(!config["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["port"].is_array()));
     }
 
     #[test]
