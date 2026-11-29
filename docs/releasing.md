@@ -1,19 +1,41 @@
 # Выпуск релиза
 
 Ветка `main` — только релизы и `CHANGELOG.md`. Разработка идёт в `dev`; релиз —
-это слияние `dev` в `main` по команде мейнтейнера.
+это слияние `dev` в `main` по команде мейнтейнера. Как выбирается номер и что
+считается alpha/beta/rc/stable — в [versioning.md](versioning.md). Этот файл
+описывает только порядок действий.
 
 ## 1. Подготовка версии
 
-1. Поднять версию один раз — в `Cargo.toml`, `[workspace.package].version`.
-   Крейты наследуют её через `version.workspace = true`.
-2. Обновить `APP_VERSION` и `VIProductVersion` в `installer/protogrid.nsi`.
+1. Определить версию и канал по [versioning.md](versioning.md). Посмотреть
+   текущую версию и последний стабильный тег:
+
+   ```bash
+   python3 scripts/release-version.py show
+   git tag --sort=-creatordate | head -10
+   ```
+
+2. Записать версию во все производные файлы одной командой:
+
+   ```bash
+   python3 scripts/release-version.py set X.Y.Z[-beta.N]
+   ```
+
+   Скрипт обновляет `Cargo.toml` (`[workspace.package].version`), `Cargo.lock`,
+   `APP_VERSION`/`VIProductVersion` в `installer/protogrid.nsi`, запасной
+   `versionName` в `apps/protogrid-android/app/build.gradle.kts`,
+   `softwareVersion` и подпись `#release` на сайте, ссылку «Статус» в README.
+   Вручную эти поля не правятся.
+
 3. Если менялся форк — поднять `VERSION` и `LITE_VERSION` в
-   `scripts/build-fork.sh` и `ldflags` в `.github/workflows/ci.yml`
-   (`1.14.4-protogrid.N` / `1.14.4-protogrid.N-lite.M`).
+   `scripts/build-fork.sh` и `ldflags` в `.github/workflows/ci.yml` и
+   `.github/workflows/android.yml` (`1.14.4-protogrid.N` /
+   `1.14.4-protogrid.N-lite.M`).
 4. Добавить запись в `CHANGELOG.md`: секция `## [X.Y.Z] — YYYY-MM-DD`, ссылки
-   внизу файла.
+   внизу файла. Для alpha/beta/rc первой строкой указать канал и известные
+   ограничения.
 5. Обновить README, если изменились возможности, требования или ограничения.
+   Текст статуса: «публичная бета» для beta, «release candidate» для rc.
 6. Обновить `site/index.html`: блок «Что нового» (`#release`), версию в
    `softwareVersion` и карточки возможностей/платформ, если релиз их затронул.
    Сайт собирается в `_site` скриптом `scripts/build-site.sh`.
@@ -21,11 +43,16 @@
 ## 2. Проверки
 
 ```bash
+python3 scripts/release-version.py check --tag vX.Y.Z[-beta.N]
 cargo fmt --all -- --check
 cargo test -p protogrid-core
 cargo check -p protogrid-desktop
 cargo check -p protogrid-mobile
 ```
+
+`check` сверяет версию во всех файлах, наличие секции и ссылки в
+`CHANGELOG.md` и соответствие тега каналу. Он обязателен до тега; CI повторяет
+его на теге через `.github/workflows/android.yml`.
 
 Плюс то же, что делает CI для форка: применить `docs/patches/*.patch` к
 `SagerNet/sing-box` `v1.14.4`, прогнать `go test` и `go build`.
@@ -62,9 +89,11 @@ rustup target add x86_64-pc-windows-gnu
 ### Android APK
 
 Android-клиент собирается workflow `.github/workflows/android.yml` по тегу
-`vX.Y.Z` — вместе с десктопным релизом — или по отдельному тегу
-`android-vX.Y.Z` (например, `android-v0.2.0`). APK прикрепляются к релизу
-соответствующего тега. Локально можно проверить сборку командой:
+`vX.Y.Z[-beta.N]` — вместе с десктопным релизом — или по отдельному тегу
+`android-vX.Y.Z[-beta.N]` (например, `android-v0.2.0`). APK прикрепляются к
+релизу соответствующего тега. Workflow первым делом выполняет
+`release-version.py check --tag`, поэтому расхождение версии или тега
+останавливает сборку. Локально можно проверить сборку командой:
 
 ```bash
 ANDROID_HOME=/path/to/sdk ./scripts/build-android.sh
@@ -104,25 +133,44 @@ ANDROID_HOME=/path/to/sdk ./scripts/build-android.sh
 ## 5. Тег и публикация
 
 ```bash
-git tag -a vX.Y.Z -m "ProtoGrid vX.Y.Z"
+TAG="vX.Y.Z[-beta.N]"
+VERSION="${TAG#v}"
+CHANNEL="$(python3 scripts/release-version.py show | sed -n 's/^channel: //p')"
+NOTES="$(mktemp)"
+python3 scripts/release-version.py notes "$VERSION" > "$NOTES"
+
+python3 scripts/release-version.py check --tag "$TAG"
+
+git tag -a "$TAG" -m "ProtoGrid $TAG"
 git push origin main
-git push origin vX.Y.Z
+git push origin "$TAG"
+
+case "$CHANNEL" in
+  alpha|beta|rc) FLAG="--prerelease" ;;
+  *)             FLAG="--latest" ;;
+esac
+
 # Тег запускает Android-workflow. Создаём релиз сразу, пока APK собираются,
 # чтобы workflow прикрепил их к готовому релизу с notes из CHANGELOG.
-gh release create vX.Y.Z dist/*.zip dist/*setup.exe \
-  --title "ProtoGrid vX.Y.Z" --notes-file <(sed -n '/## \[X.Y.Z\]/,/^## \[/p' CHANGELOG.md) \
-  || gh release upload vX.Y.Z dist/*.zip dist/*setup.exe --clobber
+gh release create "$TAG" dist/*.zip dist/*setup.exe \
+  --title "ProtoGrid $TAG" --notes-file "$NOTES" "$FLAG" \
+  || gh release upload "$TAG" dist/*.zip dist/*setup.exe --clobber
 ```
+
+`--prerelease` обязателен для alpha, beta и rc: иначе GitHub отдаст их как
+latest, а встроенное обновление покажет обычный стабильный апдейт. Стабильный
+релиз публикуется без `--prerelease` с `--latest`.
 
 Если Android-workflow успел создать релиз раньше, сработает вторая команда:
 она заменит вложения, но не notes. В этом случае notes правятся вручную в
 интерфейсе GitHub.
-
-Если это бета, в заголовке релиза и в notes явно писать «public beta» и
-перечислять известные ограничения из README.
 
 ## 6. После релиза
 
 - `dev` продолжает разработку; `main` не трогается до следующего релиза.
 - Ссылки в README, `CHANGELOG.md` и релизе должны указывать на `vX.Y.Z`.
 - Проверить, что CI зелёный и артефакты скачиваются.
+- Проверить `gh release view "$TAG" --json isDraft,isPrerelease,assets`:
+  пре-релиз помечен `isPrerelease: true`, stable — `false` и latest.
+- Встроенное обновление должно находить новую версию; после беты —
+  предлагать stable того же ядра.
