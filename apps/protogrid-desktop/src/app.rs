@@ -153,6 +153,7 @@ impl ProtoGridApp {
             .unwrap_or(true);
         if self.tray.is_some()
             && !self.quitting
+            && !crate::engine::exit_requested()
             && close_to_tray
             && ctx.input(|input| input.viewport().close_requested())
         {
