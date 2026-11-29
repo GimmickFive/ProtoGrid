@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -120,6 +120,7 @@ pub enum ModalState {
     NewProfile,
     Confirm,
     Help,
+    TunNotice,
 }
 
 #[derive(Clone)]
@@ -163,13 +164,42 @@ pub struct View {
     /// Id and current name of the routing profile being renamed.
     pub profile_draft: Option<(String, String)>,
     pub settings_draft: Option<Settings>,
-    pub settings_dirty: bool,
+    /// Text inputs live apart from the applied settings: they are validated
+    /// and committed only when the field loses focus.
+    pub settings_text: Option<SettingsTextDraft>,
     pub toasts: Vec<UiToast>,
     pub server_alpn: String,
     pub tray_available: bool,
     pub ov_range: u64,
     pub chart_range: u64,
     pub chart_dir: Direction,
+}
+
+/// In-progress values of the settings text fields. Non-text controls apply
+/// immediately; these strings are committed on focus loss after validation.
+#[derive(Clone, Default)]
+pub struct SettingsTextDraft {
+    dns_remote: String,
+    test_url: String,
+    protogrid_path: String,
+    protogrid_lite_path: String,
+    singbox_path: String,
+    xray_path: String,
+    errors: HashMap<&'static str, String>,
+}
+
+impl SettingsTextDraft {
+    fn from_settings(settings: &Settings) -> Self {
+        Self {
+            dns_remote: settings.dns_remote.clone(),
+            test_url: settings.test_url.clone(),
+            protogrid_path: settings.protogrid_path.clone(),
+            protogrid_lite_path: settings.protogrid_lite_path.clone(),
+            singbox_path: settings.singbox_path.clone(),
+            xray_path: settings.xray_path.clone(),
+            errors: HashMap::new(),
+        }
+    }
 }
 
 impl View {
@@ -204,7 +234,7 @@ impl View {
             confirm: None,
             profile_draft: None,
             settings_draft: None,
-            settings_dirty: false,
+            settings_text: None,
             toasts: Vec::new(),
             server_alpn: String::new(),
             tray_available: false,
@@ -1705,7 +1735,7 @@ fn sidebar(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, colla
             view.page = *page;
             if *page == Page::Settings {
                 view.settings_draft = Some(settings_draft(snapshot));
-                view.settings_dirty = false;
+                view.settings_text = None;
             }
             let _ = index;
         }
@@ -1930,7 +1960,7 @@ fn topbar(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, engine
             {
                 view.page = Page::Settings;
                 view.settings_draft = Some(settings_draft(snapshot));
-                view.settings_dirty = false;
+                view.settings_text = None;
             }
             if top_button(
                 ui,
@@ -2642,7 +2672,7 @@ fn info_card(ui: &mut Ui, p: &Palette, snapshot: &Snapshot, engine: &Engine) {
                 } else {
                     "нет"
                 },
-                if settings.tun_enabled {
+                if settings.tun_active() && !snapshot.tun_suspended {
                     "вкл"
                 } else {
                     "нет"
@@ -4246,9 +4276,9 @@ fn tun_ready(snapshot: &Snapshot) -> bool {
     tun_supported(snapshot) && crate::engine::is_elevated()
 }
 
-/// TUN is on and the selected core can provide it.
+/// TUN is on and the selected core can provide it in this session.
 fn tun_active(snapshot: &Snapshot) -> bool {
-    snapshot.config.settings.tun_enabled && tun_ready(snapshot)
+    snapshot.config.settings.tun_enabled && !snapshot.tun_suspended && tun_ready(snapshot)
 }
 
 /// The preset the UI should highlight: the stored choice, or a guess for
@@ -5922,121 +5952,56 @@ fn looks_like_domain(text: &str) -> bool {
 /* Settings                                                                   */
 /* -------------------------------------------------------------------------- */
 
-/// Settings draft with the shipped core path filled in, so the field is never
-/// empty when the adjacent ProtoGrid binary was already detected.
+/// Current saved settings. The text fields are never pre-filled with a path
+/// that is not persisted: only detection results already written to the config
+/// appear here, and the field itself stays empty until the user saves it.
 fn settings_draft(snapshot: &Snapshot) -> Settings {
-    let mut settings = snapshot.config.settings.clone();
-    if settings.protogrid_path.trim().is_empty() {
-        if let Some(path) = snapshot
-            .core(CoreKind::Protogrid)
-            .and_then(|info| info.path.clone())
-        {
-            settings.protogrid_path = path;
-        }
-    }
-    if settings.protogrid_lite_path.trim().is_empty() {
-        if let Some(path) = snapshot
-            .core(CoreKind::ProtogridLite)
-            .and_then(|info| info.path.clone())
-        {
-            settings.protogrid_lite_path = path;
-        }
-    }
-    settings
+    snapshot.config.settings.clone()
 }
 
 fn settings_page(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, engine: &Engine) {
     if view.settings_draft.is_none() {
         view.settings_draft = Some(settings_draft(snapshot));
-        view.settings_dirty = false;
     }
     let Some(mut draft) = view.settings_draft.clone() else {
         return;
     };
     let saved = snapshot.config.settings.clone();
+    let mut text = view
+        .settings_text
+        .take()
+        .unwrap_or_else(|| SettingsTextDraft::from_settings(&saved));
     // Detection may finish while the settings page is already open. Pick up
-    // the newly saved core path without marking the form as edited.
-    if !view.settings_dirty
-        && draft.protogrid_path.trim().is_empty()
-        && !saved.protogrid_path.trim().is_empty()
-    {
+    // the newly saved core path without overwriting what the user typed.
+    if draft.protogrid_path.trim().is_empty() && !saved.protogrid_path.trim().is_empty() {
         draft.protogrid_path = saved.protogrid_path.clone();
+        if text.protogrid_path.trim().is_empty() {
+            text.protogrid_path = saved.protogrid_path.clone();
+        }
     }
-    if !view.settings_dirty
-        && draft.protogrid_lite_path.trim().is_empty()
-        && !saved.protogrid_lite_path.trim().is_empty()
-    {
+    if draft.protogrid_lite_path.trim().is_empty() && !saved.protogrid_lite_path.trim().is_empty() {
         draft.protogrid_lite_path = saved.protogrid_lite_path.clone();
+        if text.protogrid_lite_path.trim().is_empty() {
+            text.protogrid_lite_path = saved.protogrid_lite_path.clone();
+        }
     }
-    let dirty = draft != saved;
-    let mut save = false;
-    let mut reset = false;
 
     page_head(
         ui,
         p,
         "Настройки",
-        "Ядро, соединение, DNS и интерфейс",
+        "Ядро, соединение, DNS и интерфейс — изменения применяются сразу",
         |ui| {
-            if top_button(
-                ui,
-                p,
-                egui_phosphor::regular::FLOPPY_DISK,
-                "Сохранить",
-                BtnKind::Primary,
-                dirty,
-            )
-            .clicked()
-            {
-                save = true;
-            }
-            if top_button(
-                ui,
-                p,
-                egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE,
-                "Отменить",
-                BtnKind::Ghost,
-                dirty,
-            )
-            .clicked()
-            {
-                reset = true;
-            }
+            ui.label(
+                RichText::new("Текстовые поля сохраняются после потери фокуса")
+                    .size(10.5)
+                    .color(p.faint),
+            );
         },
     );
-    if reset {
-        view.settings_draft = Some(saved);
-        view.settings_dirty = false;
-        return;
-    }
-    if save {
-        engine.save_settings(draft.clone());
-        view.settings_draft = Some(draft);
-        view.settings_dirty = false;
-        return;
-    }
-
-    if dirty {
-        Frame::new()
-            .fill(p.amber_soft)
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!(
-                        "{}  Есть несохранённые изменения",
-                        egui_phosphor::regular::INFO
-                    ))
-                    .size(11.0)
-                    .color(p.amber),
-                );
-            });
-        ui.add_space(12.0);
-    }
 
     ui.spacing_mut().item_spacing.x = 14.0;
-    settings_core(ui, p, view, snapshot, engine, &mut draft);
+    settings_core(ui, p, view, snapshot, engine, &mut draft, &mut text);
     ui.add_space(14.0);
     card_grid(ui, 2, 14.0, |ui, index| {
         if index == 0 {
@@ -6046,14 +6011,20 @@ fn settings_page(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot,
         }
     });
     ui.add_space(14.0);
-    settings_dns(ui, p, view, snapshot, &mut draft);
+    settings_dns(ui, p, view, snapshot, &mut draft, &mut text, &saved);
     ui.add_space(14.0);
     settings_backup(ui, p, view, engine);
     ui.add_space(14.0);
     settings_about(ui, p, snapshot, engine);
 
-    view.settings_dirty = draft != saved;
+    // Every switch, dropdown and numeric control is applied right away. Text
+    // fields already committed their validated value on focus loss.
+    draft.sanitize();
+    if draft != saved {
+        engine.save_settings(draft.clone());
+    }
     view.settings_draft = Some(draft);
+    view.settings_text = Some(text);
 }
 
 fn settings_card(
@@ -6090,11 +6061,6 @@ fn set_row(ui: &mut Ui, p: &Palette, title: &str, text: &str, control: impl FnOn
 
 fn set_row_last(ui: &mut Ui, p: &Palette, title: &str, text: &str, control: impl FnOnce(&mut Ui)) {
     set_row_impl(ui, p, title, text, true, true, "", CONTROL_W, control);
-}
-
-/// A row whose control sits next to a "browse" button, so it needs more room.
-fn set_row_path(ui: &mut Ui, p: &Palette, title: &str, text: &str, control: impl FnOnce(&mut Ui)) {
-    set_row_impl(ui, p, title, text, false, true, "", PATH_CONTROL_W, control);
 }
 
 /// A row whose control is greyed out when the selected core does not support it.
@@ -6224,31 +6190,187 @@ fn text_edit_widget(value: &mut String) -> TextEdit<'_> {
         .vertical_align(Align::Center)
 }
 
-fn plain_input(ui: &mut Ui, p: &Palette, value: &mut String, width: f32) {
-    styled_control(ui, p, width, text_edit_widget(value));
+/// Text field that applies its value only after focus is lost. Invalid input
+/// stays in the field with a two-sentence explanation and a one-click revert.
+#[allow(clippy::too_many_arguments)]
+fn text_setting_row(
+    ui: &mut Ui,
+    p: &Palette,
+    key: &'static str,
+    title: &str,
+    hint: &str,
+    pending: &mut String,
+    errors: &mut HashMap<&'static str, String>,
+    saved_value: &str,
+    validate: fn(&str) -> Result<String, String>,
+    browse_title: Option<&str>,
+) -> Option<String> {
+    let reserve = if browse_title.is_some() {
+        PATH_CONTROL_W
+    } else {
+        CONTROL_W
+    };
+    let mut commit = None;
+    Frame::new()
+        .inner_margin(Margin::symmetric(18, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - reserve).max(120.0));
+                    ui.label(theme::medium(title, 12.5));
+                    ui.label(RichText::new(hint).size(10.5).color(p.faint));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(dialog_title) = browse_title {
+                        if action_button(
+                            ui,
+                            p,
+                            egui_phosphor::regular::FOLDER_OPEN,
+                            "Обзор",
+                            BtnKind::Outline,
+                        )
+                        .clicked()
+                        {
+                            let mut dialog = rfd::FileDialog::new().set_title(dialog_title);
+                            let current = std::path::Path::new(pending.trim());
+                            if let Some(dir) = current.parent().filter(|dir| dir.is_dir()) {
+                                dialog = dialog.set_directory(dir);
+                            }
+                            if let Some(path) = dialog.pick_file() {
+                                *pending = path.display().to_string();
+                                match validate(pending) {
+                                    Ok(value) => {
+                                        *pending = value.clone();
+                                        errors.remove(key);
+                                        commit = Some(value);
+                                    }
+                                    Err(message) => {
+                                        errors.insert(key, message);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let response = ui
+                        .push_id((key, "edit"), |ui| {
+                            styled_control(ui, p, INPUT_W, text_edit_widget(pending))
+                        })
+                        .inner;
+                    if response.lost_focus() {
+                        match validate(pending) {
+                            Ok(value) => {
+                                *pending = value.clone();
+                                errors.remove(key);
+                                if value != saved_value {
+                                    commit = Some(value);
+                                }
+                            }
+                            Err(message) => {
+                                errors.insert(key, message);
+                            }
+                        }
+                    }
+                });
+            });
+            if let Some(message) = errors.get(key).cloned() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&message).size(10.0).color(p.red));
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Вернуть прежнее").size(10.0).color(p.muted),
+                            )
+                            .fill(p.panel_2)
+                            .stroke(Stroke::new(1.0, p.line))
+                            .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        *pending = saved_value.to_string();
+                        errors.remove(key);
+                        commit = None;
+                    }
+                });
+            }
+        });
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(line, 0, p.line);
+    commit
 }
 
-/// Path field with a native "browse" button next to it.
-fn path_input(ui: &mut Ui, p: &Palette, value: &mut String, title: &str) {
-    if action_button(
-        ui,
-        p,
-        egui_phosphor::regular::FOLDER_OPEN,
-        "Обзор",
-        BtnKind::Outline,
-    )
-    .clicked()
-    {
-        let mut dialog = rfd::FileDialog::new().set_title(title);
-        let current = std::path::Path::new(value.trim());
-        if let Some(dir) = current.parent().filter(|dir| dir.is_dir()) {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(path) = dialog.pick_file() {
-            *value = path.display().to_string();
+fn validate_dns(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(
+            "Укажите адрес DNS: DoH/DoT URL или IP-адрес. Пустое значение не сохраняется.".into(),
+        );
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(
+            "Адрес DNS не должен содержать пробелов. Укажите DoH/DoT URL или IP-адрес без пробелов."
+                .into(),
+        );
+    }
+    if let Some((scheme, rest)) = value.split_once("://") {
+        let supported = matches!(
+            scheme,
+            "https" | "http" | "tls" | "quic" | "h3" | "udp" | "tcp" | "dhcp"
+        );
+        if !supported || rest.trim().is_empty() {
+            return Err(
+                "Поддерживаются адреса https://, tls://, quic://, h3://, udp://, tcp:// и dhcp://. \
+                 Исправьте схему или укажите IP-адрес."
+                    .into(),
+            );
         }
     }
-    plain_input(ui, p, value, INPUT_W);
+    Ok(value.to_string())
+}
+
+fn validate_test_url(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(
+            "Укажите URL проверки, например https://www.gstatic.com/generate_204. \
+             Пустое значение не сохраняется."
+                .into(),
+        );
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(
+            "URL проверки не должен содержать пробелов. Исправьте адрес, например \
+             https://www.gstatic.com/generate_204."
+                .into(),
+        );
+    }
+    let rest = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"));
+    match rest {
+        Some(rest) if !rest.is_empty() && !rest.starts_with('/') => Ok(value.to_string()),
+        _ => Err(
+            "URL проверки должен начинаться с http:// или https://. Исправьте адрес, например \
+             https://www.gstatic.com/generate_204."
+                .into(),
+        ),
+    }
+}
+
+fn validate_core_path(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    if !std::path::Path::new(value).is_file() {
+        return Err(
+            "Файл по указанному пути не найден. Укажите существующий бинарник или оставьте поле \
+             пустым для автоматического поиска."
+                .into(),
+        );
+    }
+    Ok(value.to_string())
 }
 
 fn settings_connection(
@@ -6264,13 +6386,17 @@ fn settings_connection(
         .core(core)
         .map(|info| info.features)
         .unwrap_or_default();
-    let tun_available = features.tun && crate::engine::is_elevated();
-    let tun_reason = if !features.tun {
+    let tun_supported = core.is_singbox_like() && (features.tun || snapshot.core(core).is_none());
+    let elevated = crate::engine::is_elevated();
+    // Turning TUN off never needs privileges; turning it on does. While the
+    // saved preference is suspended we let the user switch it off for good.
+    let tun_editable = tun_supported && (elevated || draft.tun_enabled);
+    let tun_reason = if !tun_supported {
         "TUN поддерживают только ядра sing-box и ProtoGrid — выберите их в разделе «Ядро»."
     } else {
-        "Нужны права администратора: запустите ProtoGrid от имени администратора (на Linux — с CAP_NET_ADMIN)."
+        "Нужны права администратора: перезапустите ProtoGrid от имени администратора (на Linux — с CAP_NET_ADMIN)."
     };
-    if !tun_available {
+    if !tun_supported {
         draft.tun_enabled = false;
     }
     settings_card(
@@ -6295,12 +6421,46 @@ fn settings_connection(
                 p,
                 "TUN-режим",
                 "Перехватывать весь трафик; нужны права администратора",
-                tun_available,
+                tun_editable,
                 tun_reason,
                 |ui| {
                     switch(ui, p, &mut draft.tun_enabled);
                 },
             );
+            if snapshot.tun_suspended && draft.tun_enabled {
+                Frame::new()
+                    .fill(p.amber_soft)
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(18, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    "TUN сохранён, но временно выключен без прав администратора. \
+                                     Сейчас работают системный прокси и локальные порты, \
+                                     а правила по процессам не применяются.",
+                                )
+                                .size(10.0)
+                                .color(p.amber),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        if action_button(
+                            ui,
+                            p,
+                            egui_phosphor::regular::ARROW_CLOCKWISE,
+                            "Перезапустить от администратора",
+                            BtnKind::Outline,
+                        )
+                        .clicked()
+                        {
+                            if let Err(error) = engine.restart_as_admin() {
+                                view.toast(error, ToastKind::Error);
+                            }
+                        }
+                    });
+            }
             set_row(
                 ui,
                 p,
@@ -6508,12 +6668,14 @@ fn settings_dns(
     view: &mut View,
     snapshot: &Snapshot,
     draft: &mut Settings,
+    text: &mut SettingsTextDraft,
+    saved: &Settings,
 ) {
     let features = snapshot
         .core(draft.core)
         .map(|info| info.features)
         .unwrap_or_default();
-    if !features.fakedns {
+    if snapshot.core(draft.core).is_some() && !features.fakedns {
         draft.fake_dns = false;
     }
     settings_card(
@@ -6522,15 +6684,20 @@ fn settings_dns(
         "DNS и маршрутизация",
         "Как резолвить домены внутри туннеля",
         |ui| {
-            set_row(
+            if let Some(value) = text_setting_row(
                 ui,
                 p,
+                "dns-remote",
                 "Удалённый DNS",
                 "DoH, DoT или адрес сервера",
-                |ui| {
-                    plain_input(ui, p, &mut draft.dns_remote, INPUT_W);
-                },
-            );
+                &mut text.dns_remote,
+                &mut text.errors,
+                &saved.dns_remote,
+                validate_dns,
+                None,
+            ) {
+                draft.dns_remote = value;
+            }
             set_row_if(
                 ui,
                 p,
@@ -6624,15 +6791,20 @@ fn settings_dns(
                     switch(ui, p, &mut draft.auto_failover);
                 },
             );
-            set_row(
+            if let Some(value) = text_setting_row(
                 ui,
                 p,
+                "test-url",
                 "URL проверки",
                 "HTTP TTFB через узел (не RTT); RTT измеряется TCP напрямую",
-                |ui| {
-                    plain_input(ui, p, &mut draft.test_url, INPUT_W);
-                },
-            );
+                &mut text.test_url,
+                &mut text.errors,
+                &saved.test_url,
+                validate_test_url,
+                None,
+            ) {
+                draft.test_url = value;
+            }
             set_row_last(
                 ui,
                 p,
@@ -6661,7 +6833,9 @@ fn settings_core(
     snapshot: &Snapshot,
     engine: &Engine,
     draft: &mut Settings,
+    text: &mut SettingsTextDraft,
 ) {
+    let saved = &snapshot.config.settings;
     settings_card(
         ui,
         p,
@@ -6682,47 +6856,62 @@ fn settings_core(
             let (line, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
             ui.painter().rect_filled(line, 0, p.line);
-            set_row_path(
+            if let Some(value) = text_setting_row(
                 ui,
                 p,
+                "path-protogrid",
                 "Путь к ProtoGrid (обычный)",
                 "Пусто — рядом с приложением",
-                |ui| {
-                    path_input(ui, p, &mut draft.protogrid_path, "Выберите ядро ProtoGrid");
-                },
-            );
-            set_row_path(
+                &mut text.protogrid_path,
+                &mut text.errors,
+                &saved.protogrid_path,
+                validate_core_path,
+                Some("Выберите ядро ProtoGrid"),
+            ) {
+                draft.protogrid_path = value;
+            }
+            if let Some(value) = text_setting_row(
                 ui,
                 p,
+                "path-protogrid-lite",
                 "Путь к ProtoGrid Lite",
                 "Пусто — рядом с приложением",
-                |ui| {
-                    path_input(
-                        ui,
-                        p,
-                        &mut draft.protogrid_lite_path,
-                        "Выберите ядро ProtoGrid Lite",
-                    );
-                },
-            );
-            set_row_path(
+                &mut text.protogrid_lite_path,
+                &mut text.errors,
+                &saved.protogrid_lite_path,
+                validate_core_path,
+                Some("Выберите ядро ProtoGrid Lite"),
+            ) {
+                draft.protogrid_lite_path = value;
+            }
+            if let Some(value) = text_setting_row(
                 ui,
                 p,
+                "path-singbox",
                 "Путь к sing-box",
                 "Пусто — автоматический поиск",
-                |ui| {
-                    path_input(ui, p, &mut draft.singbox_path, "Выберите sing-box");
-                },
-            );
-            set_row_path(
+                &mut text.singbox_path,
+                &mut text.errors,
+                &saved.singbox_path,
+                validate_core_path,
+                Some("Выберите sing-box"),
+            ) {
+                draft.singbox_path = value;
+            }
+            if let Some(value) = text_setting_row(
                 ui,
                 p,
+                "path-xray",
                 "Путь к Xray",
                 "Пусто — автоматический поиск",
-                |ui| {
-                    path_input(ui, p, &mut draft.xray_path, "Выберите Xray-core");
-                },
-            );
+                &mut text.xray_path,
+                &mut text.errors,
+                &saved.xray_path,
+                validate_core_path,
+                Some("Выберите Xray-core"),
+            ) {
+                draft.xray_path = value;
+            }
             Frame::new()
                 .inner_margin(Margin::symmetric(18, 12))
                 .show(ui, |ui| {
@@ -6981,7 +7170,7 @@ fn settings_backup(ui: &mut Ui, p: &Palette, view: &mut View, engine: &Engine) {
                                     // Re-read from the next snapshot instead of
                                     // keeping the pre-import draft on screen.
                                     view.settings_draft = None;
-                                    view.settings_dirty = false;
+                                    view.settings_text = None;
                                 }
                             }
                         }
@@ -7280,7 +7469,7 @@ fn info_page(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, _en
             {
                 view.page = Page::Settings;
                 view.settings_draft = Some(settings_draft(snapshot));
-                view.settings_dirty = false;
+                view.settings_text = None;
             }
         },
     );
@@ -8456,6 +8645,9 @@ pub fn modals(
     engine: &Engine,
 ) {
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if matches!(view.modal, Some(ModalState::TunNotice)) {
+            engine.dismiss_tun_notice();
+        }
         view.modal = None;
         view.confirm = None;
         return;
@@ -8491,10 +8683,14 @@ pub fn modals(
                     }
                     Some(ModalState::Confirm) => confirm_modal(ui, p, view, engine),
                     Some(ModalState::Help) => help_modal(ui, p, view),
+                    Some(ModalState::TunNotice) => tun_notice_modal(ui, p, view, engine),
                     None => {}
                 });
         });
     if response.should_close() {
+        if matches!(view.modal, Some(ModalState::TunNotice)) {
+            engine.dismiss_tun_notice();
+        }
         view.modal = None;
         view.confirm = None;
     }
@@ -8515,6 +8711,94 @@ fn modal_title(ui: &mut Ui, p: &Palette, title: &str, text: &str) {
         });
     });
     ui.add_space(12.0);
+}
+
+fn tun_notice_modal(ui: &mut Ui, p: &Palette, view: &mut View, engine: &Engine) {
+    modal_title(
+        ui,
+        p,
+        "TUN включён, но нет прав администратора",
+        "Сохранённые настройки требуют TUN; текущий запуск — без прав администратора.",
+    );
+    Frame::new()
+        .fill(p.amber_soft)
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(
+                    "ProtoGrid не может создать TUN-адаптер без прав администратора. \
+                     TUN временно выключен: трафик пойдёт через системный прокси и локальные \
+                     порты, а правила по процессам (например, Discord и Telegram) сейчас \
+                     не применяются.",
+                )
+                .size(11.0)
+                .color(p.amber),
+            );
+        });
+    ui.add_space(10.0);
+    for (title, text) in [
+        (
+            "Что такое TUN",
+            "Это виртуальный сетевой адаптер, через который проходит весь трафик компьютера, \
+             включая программы, игнорирующие системный прокси. Он требует прав администратора; \
+             правила по процессам работают только вместе с TUN.",
+        ),
+        (
+            "Что такое системный прокси",
+            "ProtoGrid прописывает адрес и порт локального HTTP/SOCKS-прокси в настройки \
+             операционной системы. Права администратора не нужны, но приложения должны \
+             уметь использовать системный прокси.",
+        ),
+        (
+            "Что где работает",
+            "Windows и macOS: системный прокси работает без прав, TUN требует администратора. \
+             Linux: системный прокси настраивается через GNOME/KDE, TUN требует root или \
+             CAP_NET_ADMIN. Android: системного прокси нет, всегда работает VpnService + TUN.",
+        ),
+    ] {
+        Frame::new()
+            .fill(p.panel_2)
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(theme::medium(title, 11.5));
+                ui.label(RichText::new(text).size(10.5).color(p.muted));
+            });
+        ui.add_space(6.0);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if action_button(
+            ui,
+            p,
+            egui_phosphor::regular::ARROW_CLOCKWISE,
+            "Перезапустить от администратора",
+            BtnKind::Primary,
+        )
+        .clicked()
+        {
+            match engine.restart_as_admin() {
+                Ok(()) => {}
+                Err(error) => view.toast(error, ToastKind::Error),
+            }
+        }
+        if action_button(
+            ui,
+            p,
+            egui_phosphor::regular::PROHIBIT,
+            "Продолжить без TUN",
+            BtnKind::Ghost,
+        )
+        .clicked()
+        {
+            engine.continue_without_tun();
+            ui.close();
+        }
+    });
 }
 
 fn help_modal(ui: &mut Ui, p: &Palette, view: &mut View) {
@@ -10370,6 +10654,39 @@ pub fn show(ui: &mut Ui, view: &mut View, snapshot: &Snapshot, engine: &Engine) 
                 });
         });
 
+    if snapshot.tun_notice && view.modal.is_none() {
+        view.modal = Some(ModalState::TunNotice);
+    }
     modals(ui.ctx(), &p, view, snapshot, engine);
     toasts(ui.ctx(), &p, view);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_core_path, validate_dns, validate_test_url};
+
+    #[test]
+    fn dns_accepts_urls_and_bare_addresses() {
+        assert_eq!(
+            validate_dns(" https://1.1.1.1/dns-query ").unwrap(),
+            "https://1.1.1.1/dns-query"
+        );
+        assert_eq!(validate_dns("1.1.1.1").unwrap(), "1.1.1.1");
+        assert!(validate_dns("").is_err());
+        assert!(validate_dns("ftp://1.1.1.1").is_err());
+    }
+
+    #[test]
+    fn test_url_requires_http_scheme() {
+        assert!(validate_test_url("https://www.gstatic.com/generate_204").is_ok());
+        assert!(validate_test_url("http://example.com").is_ok());
+        assert!(validate_test_url("example.com").is_err());
+        assert!(validate_test_url("https:///path").is_err());
+    }
+
+    #[test]
+    fn core_path_may_be_empty_but_must_exist() {
+        assert_eq!(validate_core_path("  ").unwrap(), "");
+        assert!(validate_core_path("/definitely/missing/protogrid-core").is_err());
+    }
 }

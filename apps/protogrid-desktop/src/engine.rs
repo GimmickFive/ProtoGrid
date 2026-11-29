@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +26,18 @@ use crate::installer::{self, CoreInfo};
 use crate::updates::{self, CoreUpdate, UpdateState};
 
 pub const MAX_LOG_LINES: usize = 2000;
+
+/// Set when the app must really exit even if "close to tray" is enabled, such
+/// as before an elevated restart or an update hand-off.
+static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn exit_requested() -> bool {
+    EXIT_REQUESTED.load(Ordering::Acquire)
+}
+
+fn request_exit() {
+    EXIT_REQUESTED.store(true, Ordering::Release);
+}
 
 /// Make the profile directory private. On Unix the default umask often leaves
 /// it at 0755, which lets other local users walk into config.json and logs.
@@ -550,6 +563,12 @@ pub struct Inner {
     pub core_updates: updates::CoreUpdates,
     pub autostart: bool,
     pub proxy_supported: bool,
+    /// TUN is enabled in the saved settings, but this process cannot create the
+    /// adapter (usually because it was started without administrator rights).
+    /// The preference is kept so the next elevated launch restores TUN.
+    pub tun_suspended: bool,
+    /// The startup prompt about suspended TUN still has to be shown.
+    pub tun_notice: bool,
     pub toasts: Vec<ToastEvent>,
     pub revision: u64,
     pub traffic: TrafficStats,
@@ -571,6 +590,12 @@ impl Inner {
         for _ in 0..120 {
             self.traffic_history.push_back(TrafficPoint::default());
         }
+    }
+
+    /// Whether TUN really runs in this session. The saved preference is kept
+    /// in `settings.tun_enabled`, but a non-elevated process cannot use it.
+    fn tun_active(&self) -> bool {
+        self.config.settings.tun_active() && !self.tun_suspended
     }
 
     fn core_info(&self, kind: CoreKind) -> Option<&CoreInfo> {
@@ -624,6 +649,8 @@ impl Inner {
             core_updates: self.core_updates.clone(),
             autostart: self.autostart,
             proxy_supported: self.proxy_supported,
+            tun_suspended: self.tun_suspended,
+            tun_notice: self.tun_notice,
             pid: self.pid,
             connected_at: self.connected_at,
             data_dir: self.data_dir.to_string_lossy().to_string(),
@@ -661,6 +688,10 @@ pub struct Snapshot {
     pub core_updates: updates::CoreUpdates,
     pub autostart: bool,
     pub proxy_supported: bool,
+    /// TUN is saved as enabled but cannot run without elevation right now.
+    pub tun_suspended: bool,
+    /// The startup prompt about suspended TUN is still pending.
+    pub tun_notice: bool,
     pub pid: Option<u32>,
     pub connected_at: Option<i64>,
     pub data_dir: String,
@@ -944,6 +975,74 @@ fn detect_elevation() -> bool {
     false
 }
 
+/// Start a detached helper that waits for this process to exit and relaunches
+/// ProtoGrid with administrator rights. Waiting is essential: the elevated
+/// copy must not hit the single-instance lock of the window it replaces.
+fn spawn_elevated_restart() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("не удалось определить путь ProtoGrid: {error}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        let script =
+            std::env::temp_dir().join(format!("protogrid-elevate-{}.ps1", std::process::id()));
+        let quote = |value: &str| value.replace('\'', "''");
+        let body = format!(
+            "$ErrorActionPreference = 'Stop'\r\n\
+             Wait-Process -Id {pid} -Timeout 60 -ErrorAction SilentlyContinue\r\n\
+             Start-Sleep -Milliseconds 300\r\n\
+             Start-Process -FilePath '{exe}' -Verb RunAs\r\n\
+             Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force\r\n",
+            pid = std::process::id(),
+            exe = quote(&exe.display().to_string()),
+        );
+        std::fs::write(&script, body)
+            .map_err(|error| format!("не удалось создать сценарий перезапуска: {error}"))?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("не удалось запросить права администратора: {error}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = exe;
+        Err(
+            "Автоматический перезапуск с правами доступен в Windows и Linux. \
+             На macOS закройте ProtoGrid и запустите его снова от имени администратора."
+                .into(),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("pkexec")
+            .arg(&exe)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| {
+                format!(
+                    "Не удалось запустить pkexec: {error}. \
+                     Запустите ProtoGrid от имени администратора вручную."
+                )
+            })
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = exe;
+        Err("Перезапуск с правами администратора не поддерживается на этой платформе.".into())
+    }
+}
+
 /// Creates the profile and the default config. Used by the installer
 /// (`ProtoGrid.exe --init`) before the first launch. The core stays next to
 /// the launcher and is not copied into the profile.
@@ -1031,11 +1130,10 @@ impl Engine {
         } else {
             AppConfig::default()
         };
-        // TUN cannot start without the matching privileges: reflect it in the
-        // settings instead of failing later on connect.
-        if config.settings.tun_enabled && !is_elevated() {
-            config.settings.tun_enabled = false;
-        }
+        // TUN cannot start without the matching privileges. Keep the saved
+        // preference, but suspend it for this session and explain it in a
+        // startup prompt instead of silently overwriting the setting.
+        let tun_suspended = config.settings.tun_enabled && !is_elevated();
         // The Clash API password is ephemeral: config.json never stores it.
         config.settings.clash_api_secret = new_clash_secret();
         config.normalize();
@@ -1075,6 +1173,8 @@ impl Engine {
             core_updates: updates::CoreUpdates::default(),
             autostart: autostart::is_enabled(),
             proxy_supported: sysproxy::is_supported(),
+            tun_suspended,
+            tun_notice: tun_suspended,
             toasts: Vec::new(),
             revision: 0,
             traffic: TrafficStats::default(),
@@ -1183,14 +1283,17 @@ impl Engine {
                     check_updates_task(&update_inner, &update_ctx, true).await;
                 });
             }
-            let (auto_connect, has_active) = {
+            let (auto_connect, has_active, tun_suspended) = {
                 let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                 (
                     guard.config.settings.auto_connect,
                     guard.config.active_server_id.is_some(),
+                    guard.tun_suspended,
                 )
             };
-            if auto_connect && has_active {
+            // With suspended TUN the startup prompt must be answered first:
+            // restarting elevated or explicitly continuing without TUN.
+            if auto_connect && has_active && !tun_suspended {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 match connect_core(&inner, &ctx).await {
                     Ok(ConnectOutcome::Healthy) => {}
@@ -1462,6 +1565,7 @@ impl Engine {
                     Some("info"),
                     "Обновление передано установщику; перезапуск…".to_string(),
                 );
+                request_exit();
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(error) => push_toast(&self.inner, &self.ctx, error, ToastKind::Error),
@@ -1509,7 +1613,7 @@ impl Engine {
             {
                 let tun_enabled = {
                     let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.config.settings.tun_enabled
+                    guard.tun_active()
                 };
                 if tun_enabled
                     && result.as_ref().err().is_some_and(|error| {
@@ -1555,6 +1659,59 @@ impl Engine {
         });
     }
 
+    /// Close the startup TUN notice without changing any settings. TUN stays
+    /// suspended for this run; the saved preference is kept for the next
+    /// elevated launch.
+    pub fn dismiss_tun_notice(&self) {
+        let mut guard = self.lock();
+        if !guard.tun_notice {
+            return;
+        }
+        guard.tun_notice = false;
+        guard.touch();
+        drop(guard);
+        self.ctx.request_repaint();
+    }
+
+    /// "Continue without TUN" in the startup prompt: hide the prompt, keep the
+    /// saved preference, and explain what is disabled for this run.
+    pub fn continue_without_tun(&self) {
+        let auto_connect = {
+            let mut guard = self.lock();
+            guard.tun_notice = false;
+            let auto_connect =
+                guard.config.settings.auto_connect && guard.config.active_server_id.is_some();
+            guard.touch();
+            auto_connect
+        };
+        push_log(
+            &self.inner,
+            &self.ctx,
+            "app",
+            Some("warn"),
+            "TUN временно выключен: нет прав администратора, правила по процессам отключены",
+        );
+        push_toast(
+            &self.inner,
+            &self.ctx,
+            "TUN временно выключен: работают системный прокси и локальные порты",
+            ToastKind::Warn,
+        );
+        if auto_connect {
+            self.connect();
+        }
+    }
+
+    /// Relaunch ProtoGrid elevated so TUN can create its adapter. The helper
+    /// waits for this process to exit, otherwise the single-instance lock would
+    /// hand the request back to the non-elevated window.
+    pub fn restart_as_admin(&self) -> Result<(), String> {
+        spawn_elevated_restart()?;
+        request_exit();
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        Ok(())
+    }
+
     pub fn save_settings(&self, settings: Settings) {
         let mut settings = settings;
         settings.sanitize();
@@ -1563,6 +1720,13 @@ impl Engine {
             let old = guard.config.settings.clone();
             let connected = matches!(guard.status, ConnStatus::Connected | ConnStatus::Connecting);
             guard.config.settings = settings.clone();
+            let was_suspended = guard.tun_suspended;
+            guard.tun_suspended = guard.config.settings.tun_enabled && !is_elevated();
+            if guard.tun_suspended && !was_suspended {
+                guard.tun_notice = true;
+            } else if !guard.tun_suspended {
+                guard.tun_notice = false;
+            }
             guard.config.enforce_tun_process_rules();
             guard.config.sync_custom_profile();
             match guard.persist() {
@@ -1658,9 +1822,11 @@ impl Engine {
                 let connected =
                     matches!(guard.status, ConnStatus::Connected | ConnStatus::Connecting);
                 guard.config.apply_settings_backup(backup);
-                if guard.config.settings.tun_enabled && !is_elevated() {
-                    guard.config.settings.tun_enabled = false;
-                }
+                // Imported settings may ask for TUN while the current process
+                // cannot create the adapter. Keep the preference, suspend it
+                // for this run and show the same prompt as at startup.
+                guard.tun_suspended = guard.config.settings.tun_enabled && !is_elevated();
+                guard.tun_notice = guard.tun_suspended;
                 guard.config.enforce_tun_process_rules();
                 guard.config.sync_custom_profile();
                 guard
@@ -2256,7 +2422,10 @@ impl Engine {
 
     pub fn save_rule(&self, mut rule: RoutingRule) {
         rule.value = rule.value.trim().to_string();
-        let tun_active = self.lock().config.settings.tun_active();
+        let tun_active = {
+            let guard = self.lock();
+            guard.tun_active()
+        };
         if rule.kind == RuleKind::ProcessName && !tun_active {
             // The rule is still saved so it can be filled in and enabled once
             // TUN is on, but it must not pretend to work without TUN.
@@ -3599,7 +3768,7 @@ async fn stop_core(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context, silent: bool)
         let child = guard.child.take();
         let proxy_set = guard.proxy_set;
         let was_active = matches!(guard.status, ConnStatus::Connected | ConnStatus::Connecting);
-        let tun_on = guard.config.settings.tun_active();
+        let tun_on = guard.tun_active();
         let active_core = guard.active_core;
         let active_version = active_core
             .and_then(|kind| guard.core_info(kind))
@@ -4225,7 +4394,7 @@ fn spawn_health_watchdog(
                     guard.config.settings.test_url.clone(),
                     endpoint_label(&server),
                     server,
-                    guard.config.settings.tun_active(),
+                    guard.config.settings.tun_active() && !guard.tun_suspended,
                 )
             };
             let result = ping::http_proxy_ttfb(port, &test_url, HEALTH_WATCHDOG_TIMEOUT_MS).await;
@@ -4694,10 +4863,27 @@ async fn connect_core(
     ctx: &egui::Context,
 ) -> Result<ConnectOutcome, String> {
     stop_core(inner, ctx, true).await;
-    let (config, data_dir) = {
+    let (mut config, data_dir, tun_suspended) = {
         let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-        (guard.config.clone(), guard.data_dir.clone())
+        (
+            guard.config.clone(),
+            guard.data_dir.clone(),
+            guard.tun_suspended,
+        )
     };
+    if tun_suspended && config.settings.tun_enabled {
+        // This run has no elevation: start with the system proxy/local ports
+        // and disable process rules, exactly as if TUN were switched off.
+        config.settings.tun_enabled = false;
+        config.enforce_tun_process_rules();
+        push_log(
+            inner,
+            ctx,
+            "app",
+            Some("warn"),
+            "TUN временно выключен: нет прав администратора, правила по процессам не применяются",
+        );
+    }
     let settings = config.settings.clone();
     let active_id = match config.active_server_id.clone() {
         Some(id) => id,

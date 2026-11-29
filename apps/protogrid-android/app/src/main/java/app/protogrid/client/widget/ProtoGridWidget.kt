@@ -7,8 +7,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import app.protogrid.client.EXTRA_SHOW_ALWAYS_ON_STOP
 import app.protogrid.client.MainActivity
 import app.protogrid.client.R
+import app.protogrid.client.data.AndroidSettings
 import app.protogrid.client.vpn.TrafficMonitor
 import app.protogrid.client.vpn.VpnState
 import app.protogrid.client.vpn.VpnStatus
@@ -38,10 +40,18 @@ class ProtoGridWidget : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_protogrid)
             val status = VpnState.status.value
             val active = status == VpnStatus.Connected || status == VpnStatus.Connecting
+            // The system owns the tunnel in always-on mode. A local stop is
+            // ignored/rebound, so the widget opens the system screen instead
+            // of pretending it can turn the VPN off.
+            val alwaysOn = active && AndroidSettings(context).alwaysOnLastKnown == true
+            val accent = if (alwaysOn) 0xFFF59E0B.toInt() else color(status)
 
-            views.setTextViewText(R.id.widget_status, label(context, status))
-            views.setTextColor(R.id.widget_status, color(status))
-            views.setInt(R.id.widget_logo, "setColorFilter", color(status))
+            views.setTextViewText(
+                R.id.widget_status,
+                if (alwaysOn) context.getString(R.string.widget_always_on) else label(context, status),
+            )
+            views.setTextColor(R.id.widget_status, accent)
+            views.setInt(R.id.widget_logo, "setColorFilter", accent)
 
             val stats = if (status == VpnStatus.Connected) {
                 context.getString(
@@ -56,7 +66,13 @@ class ProtoGridWidget : AppWidgetProvider() {
 
             views.setTextViewText(
                 R.id.widget_power,
-                context.getString(if (active) R.string.widget_stop else R.string.widget_start),
+                context.getString(
+                    when {
+                        alwaysOn -> R.string.widget_always_on_action
+                        active -> R.string.widget_stop
+                        else -> R.string.widget_start
+                    },
+                ),
             )
             views.setTextColor(R.id.widget_power, 0xFFFFFFFF.toInt())
             views.setInt(
@@ -67,7 +83,11 @@ class ProtoGridWidget : AppWidgetProvider() {
             views.setContentDescription(
                 R.id.widget_power,
                 context.getString(
-                    if (active) R.string.widget_turn_off else R.string.widget_turn_on,
+                    when {
+                        alwaysOn -> R.string.widget_turn_off_always_on
+                        active -> R.string.widget_turn_off
+                        else -> R.string.widget_turn_on
+                    },
                 ),
             )
 
@@ -80,15 +100,27 @@ class ProtoGridWidget : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, openPending)
 
-            val toggleIntent = Intent(context, WidgetActionReceiver::class.java)
-                .setAction(WidgetActionReceiver.ACTION_TOGGLE)
-            val togglePending = PendingIntent.getBroadcast(
-                context,
-                1,
-                toggleIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            views.setOnClickPendingIntent(R.id.widget_power, togglePending)
+            if (alwaysOn) {
+                val settingsIntent = Intent(context, MainActivity::class.java)
+                    .putExtra(EXTRA_SHOW_ALWAYS_ON_STOP, true)
+                val settingsPending = PendingIntent.getActivity(
+                    context,
+                    2,
+                    settingsIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                views.setOnClickPendingIntent(R.id.widget_power, settingsPending)
+            } else {
+                val toggleIntent = Intent(context, WidgetActionReceiver::class.java)
+                    .setAction(WidgetActionReceiver.ACTION_TOGGLE)
+                val togglePending = PendingIntent.getBroadcast(
+                    context,
+                    1,
+                    toggleIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                views.setOnClickPendingIntent(R.id.widget_power, togglePending)
+            }
 
             manager.updateAppWidget(id, views)
         }
