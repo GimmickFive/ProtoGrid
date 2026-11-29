@@ -7,6 +7,16 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.7.1] — 2026-11-30
+
+### Исправлено
+
+- **Флаг и код страны по стране выхода.** Если имя сервера задаёт маршрут,
+  например `RU→DE`, `RU → US` или `🇷🇺 → 🇩🇪`, значок и буквенный код теперь
+  берутся из страны после стрелки, а не из геолокации входного адреса. Раньше
+  подписки с общим доменом вроде `gtw-de.dlspeed.ru` показывали флаг входной
+  страны.
+
 ## [0.7.0] — 2026-11-30
 
 ### Добавлено
@@ -615,7 +625,8 @@
 - Журнал дублировал префикс ядра в каждой строке.
 - Портативный профиль больше не попадает в zip-архив.
 
-[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.0...dev
+[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.1...dev
+[0.7.1]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/GimmickFive/ProtoGrid/compare/v0.6.0-beta...v0.6.1
 [0.6.0-beta]: https://github.com/GimmickFive/ProtoGrid/compare/v0.5.0-beta...v0.6.0-beta
