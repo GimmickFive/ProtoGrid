@@ -97,7 +97,6 @@ import java.util.Locale
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.protogrid.client.data.AndroidSettings
@@ -330,6 +329,7 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
 
     val status by VpnState.status.collectAsState()
     val vpnMessage by VpnState.message.collectAsState()
+    val vpnNotice by VpnState.notice.collectAsState()
     val update by UpdateManager.state.collectAsState()
     val activeProfile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
     LaunchedEffect(profiles, activeId) {
@@ -388,9 +388,16 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     }
 
     fun select(profile: ProfileSummary) {
+        val changed = profile.id != activeId
         store.setActive(profile.id)
         activeId = profile.id
         notice = null
+        // Changing the server while the tunnel is up must reload the core,
+        // otherwise it keeps dialing the previous endpoint until a manual
+        // reconnect. The reload also works under the system always-on VPN.
+        if (changed && (status == VpnStatus.Connected || status == VpnStatus.Connecting)) {
+            ProtoGridVpnService.reconnect(context)
+        }
     }
 
     fun reload() {
@@ -406,13 +413,10 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
             ProtoGridVpnService.stop(context)
             notice = "Серверов не осталось — VPN отключён"
         } else if (activeId != previousActive) {
-            // The tunnel was running the deleted server; bring it up again
-            // with the newly selected one instead of keeping a dead config.
-            ProtoGridVpnService.stop(context)
-            reconnectScope.launch {
-                delay(1200)
-                ProtoGridVpnService.start(context)
-            }
+            // The tunnel was running the deleted server; reload the core with
+            // the newly selected one instead of keeping a dead config. A reload
+            // works even when the system's always-on VPN blocks a full stop.
+            ProtoGridVpnService.reconnect(context)
         }
     }
 
@@ -426,11 +430,9 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
 
     fun applyRouting() {
         if (status == VpnStatus.Connected || status == VpnStatus.Connecting) {
-            ProtoGridVpnService.stop(context)
-            reconnectScope.launch {
-                delay(1500)
-                ProtoGridVpnService.start(context)
-            }
+            // Reload in place: a stop would be ignored while always-on VPN is
+            // enabled, and the new routing rules would never be applied.
+            ProtoGridVpnService.reconnect(context)
         }
     }
 
@@ -577,7 +579,7 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
             when (Tab.entries[page]) {
                     Tab.Overview -> OverviewScreen(
                         status = status,
-                        message = vpnMessage ?: notice,
+                        message = vpnNotice ?: vpnMessage ?: notice,
                         profiles = profiles,
                         activeProfile = activeProfile,
                         update = update,

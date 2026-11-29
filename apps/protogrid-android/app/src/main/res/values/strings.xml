@@ -4,7 +4,9 @@
     <string name="notification_channel">VPN</string>
     <string name="notification_connecting">Подключение…</string>
     <string name="notification_connected">Подключено</string>
+    <string name="notification_always_on">Постоянная VPN: управляется системой</string>
     <string name="notification_stop">Отключить</string>
+    <string name="notice_always_on_stop">VPN включён в режиме «Постоянная VPN»: отключить его из приложения нельзя. Выключите «Постоянную VPN» в системных настройках: Настройки → VPN → %1$s.</string>
     <string name="widget_stopped">Отключено</string>
     <string name="widget_error">Ошибка</string>
     <string name="widget_start">Вкл</string>

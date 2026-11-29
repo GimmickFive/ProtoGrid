@@ -93,7 +93,10 @@ class ProtoGridVpnService :
                 // With the system's "Always-on VPN" enabled the system owns the
                 // connection: a manual stop would only trigger a reconnect.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn()) {
-                    updateNotification(getString(R.string.notification_connected))
+                    VpnState.setNotice(
+                        getString(R.string.notice_always_on_stop, getString(R.string.app_name)),
+                    )
+                    updateNotification(getString(R.string.notification_always_on))
                     return START_STICKY
                 }
                 stopTunnel()
@@ -105,7 +108,9 @@ class ProtoGridVpnService :
             }
         }
 
+        val force = intent?.action == ACTION_RECONNECT
         stopping = false
+        VpnState.setNotice(null)
         startForegroundNotification(getString(R.string.notification_connecting))
         refreshAlwaysOnState()
         try {
@@ -114,7 +119,7 @@ class ProtoGridVpnService :
             fail(error.message ?: error.toString())
             return START_NOT_STICKY
         }
-        scope.launch { startTunnel() }
+        scope.launch { startTunnel(force = force) }
         return START_STICKY
     }
 
@@ -149,6 +154,7 @@ class ProtoGridVpnService :
             return
         }
         starting = true
+        VpnState.setNotice(null)
         try {
             VpnState.update(VpnStatus.Connecting)
             updateNotification(getString(R.string.notification_connecting))
@@ -232,6 +238,7 @@ class ProtoGridVpnService :
 
     private fun fail(message: String) {
         Log.e(TAG, message)
+        VpnState.setNotice(null)
         VpnState.update(VpnStatus.Error, message)
         stopTunnel()
     }
@@ -239,6 +246,7 @@ class ProtoGridVpnService :
     private fun stopTunnel() {
         if (stopping) return
         stopping = true
+        VpnState.setNotice(null)
         notificationJob?.cancel()
         notificationJob = null
         widgetJob?.cancel()
@@ -280,6 +288,9 @@ class ProtoGridVpnService :
             BackgroundAccess.alwaysOnPackage(this) == packageName
         }
         VpnState.setAlwaysOn(enabled)
+        // The always-on notice only makes sense while the system still owns
+        // the tunnel; drop it as soon as the user turns the mode off.
+        if (!enabled) VpnState.setNotice(null)
     }
 
     // --- CommandServerHandler -------------------------------------------------
@@ -371,6 +382,9 @@ class ProtoGridVpnService :
 
         val descriptor = builder.establish()
             ?: error("VPN is not prepared or was revoked")
+        // startOrReloadService() builds a new TUN on every reload. Keep only
+        // the descriptor that the current core instance uses.
+        runCatching { tunFd?.close() }
         tunFd = descriptor
         return descriptor.fd
     }
@@ -680,6 +694,18 @@ class ProtoGridVpnService :
 
         const val ACTION_STOP = "app.protogrid.client.action.STOP"
         const val ACTION_REFRESH_NOTIFICATION = "app.protogrid.client.action.REFRESH_NOTIFICATION"
+        const val ACTION_RECONNECT = "app.protogrid.client.action.RECONNECT"
+
+        /**
+         * Reloads the core with the current profile without tearing down the
+         * VPN. Works while the system's "Always-on VPN" owns the connection.
+         */
+        fun reconnect(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, ProtoGridVpnService::class.java).setAction(ACTION_RECONNECT),
+            )
+        }
 
         /** Rebuilds the foreground notification when its settings change. */
         fun refreshNotification(context: Context) {
