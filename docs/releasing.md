@@ -150,11 +150,14 @@ case "$CHANNEL" in
   *)             FLAG="--latest" ;;
 esac
 
+SETUP="dist/ProtoGrid-${VERSION}-windows-x64-setup.exe"
+ZIP="dist/ProtoGrid-${VERSION}-windows-x64-portable.zip"
+
 # Тег запускает Android-workflow. Создаём релиз сразу, пока APK собираются,
 # чтобы workflow прикрепил их к готовому релизу с notes из CHANGELOG.
-gh release create "$TAG" dist/*.zip dist/*setup.exe \
+gh release create "$TAG" "$ZIP" "$SETUP" \
   --title "ProtoGrid $TAG" --notes-file "$NOTES" "$FLAG" \
-  || gh release upload "$TAG" dist/*.zip dist/*setup.exe --clobber
+  || gh release upload "$TAG" "$ZIP" "$SETUP" --clobber
 ```
 
 `--prerelease` обязателен для alpha, beta и rc: иначе GitHub отдаст их как
