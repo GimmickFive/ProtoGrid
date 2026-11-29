@@ -139,6 +139,9 @@ class MainActivity : ComponentActivity() {
     /** Ссылка из `protogrid://add?url=…`, ждущая обработки в Compose. */
     private var deepLink by mutableStateOf<String?>(null)
 
+    /** Widget pressed "Настройки" while always-on VPN owns the tunnel. */
+    private var alwaysOnPrompt by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -146,9 +149,15 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(0xFF0F1115.toInt()),
         )
         deepLink = linkFromIntent(intent)
+        alwaysOnPrompt = intent?.getBooleanExtra(EXTRA_SHOW_ALWAYS_ON_STOP, false) == true
         setContent {
             ProtoGridTheme {
-                ProtoGridApp(deepLink) { deepLink = null }
+                ProtoGridApp(
+                    deepLink = deepLink,
+                    showAlwaysOnPrompt = alwaysOnPrompt,
+                    onAlwaysOnPromptConsumed = { alwaysOnPrompt = false },
+                    onDeepLinkConsumed = { deepLink = null },
+                )
             }
         }
     }
@@ -157,7 +166,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         linkFromIntent(intent)?.let { deepLink = it }
+        if (intent.getBooleanExtra(EXTRA_SHOW_ALWAYS_ON_STOP, false)) {
+            alwaysOnPrompt = true
+        }
     }
+
+
 
     /** `protogrid://add?url=https%3A…` и `protogrid://add/<url>`. */
     private fun linkFromIntent(intent: Intent?): String? {
@@ -176,6 +190,9 @@ private enum class Tab {
     Monitor,
     Settings,
 }
+
+/** Extra used by the widget when always-on VPN prevents a local stop. */
+internal const val EXTRA_SHOW_ALWAYS_ON_STOP = "app.protogrid.client.extra.ALWAYS_ON_STOP"
 
 /** Version of the sing-box fork bundled in libbox.aar. The core is updated
  * together with the APK, so there is no separate core download here. */
@@ -219,7 +236,12 @@ private fun isSubscriptionLink(text: String): Boolean {
 }
 
 @Composable
-private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Unit = {}) {
+private fun ProtoGridApp(
+    deepLink: String? = null,
+    showAlwaysOnPrompt: Boolean = false,
+    onAlwaysOnPromptConsumed: () -> Unit = {},
+    onDeepLinkConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val store = remember { ProfileStore(context) }
     val routingSettings = remember { AndroidSettings(context) }
@@ -251,18 +273,42 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     // Android 10+: only VpnService.isAlwaysOn() is reliable, and it is exposed
     // by the running service as a flow (refreshed every few seconds). Older
     // versions still allow reading the hidden secure setting from an Activity.
+    val status by VpnState.status.collectAsState()
     val serviceAlwaysOn by VpnState.alwaysOn.collectAsState()
+    val serviceKnowsAlwaysOn = serviceAlwaysOn != null &&
+        (status == VpnStatus.Connected || status == VpnStatus.Connecting)
     var legacyAlwaysOn by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && isAlwaysOnVpnEnabled(context),
         )
     }
-    val alwaysOnVpn: Boolean? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) serviceAlwaysOn else legacyAlwaysOn
+    // Android 12+ hides always-on from the Activity. While the service is
+    // stopped, show the last exact value the service managed to read (or a
+    // manual confirmation) instead of a permanent "unknown".
+    var knownAlwaysOn by remember { mutableStateOf(routingSettings.alwaysOnLastKnown) }
+    var alwaysOnCheckedAt by remember { mutableStateOf(routingSettings.alwaysOnCheckedAt) }
+    val alwaysOnVpn: Boolean? = when {
+        serviceKnowsAlwaysOn -> serviceAlwaysOn
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> legacyAlwaysOn
+        else -> knownAlwaysOn
+    }
+    val alwaysOnNote: String? = if (
+        !serviceKnowsAlwaysOn &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        knownAlwaysOn != null &&
+        alwaysOnCheckedAt != null
+    ) {
+        "Проверено ${formatDateTime(alwaysOnCheckedAt!!)}"
+    } else {
+        null
+    }
     var vpnPermissionGranted by remember { mutableStateOf(VpnService.prepare(context) == null) }
     var showAutoStartHelp by remember { mutableStateOf(false) }
     var awaitAutoStartCheck by remember { mutableStateOf(false) }
     var showAutoStartCheck by remember { mutableStateOf(false) }
+    var awaitAlwaysOnCheck by remember { mutableStateOf(false) }
+    var showAlwaysOnCheck by remember { mutableStateOf(false) }
+    var showAlwaysOnStop by remember { mutableStateOf(false) }
     // Previous value, kept until the autostart dialog is actually confirmed.
     // Without it a swipe/back dismiss leaves the toggle enabled in prefs even
     // though the user never agreed to the vendor settings step.
@@ -325,8 +371,22 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                 notificationsAllowed = areNotificationsAllowed(context)
                 batteryOptimizationIgnored = BackgroundAccess.batteryOptimizationIgnored(context)
                 legacyAlwaysOn = isAlwaysOnVpnEnabled(context)
+                knownAlwaysOn = routingSettings.alwaysOnLastKnown
+                alwaysOnCheckedAt = routingSettings.alwaysOnCheckedAt
                 vpnPermissionGranted = VpnService.prepare(context) == null
                 ProtoGridWidget.updateAll(context)
+                if (awaitAlwaysOnCheck) {
+                    awaitAlwaysOnCheck = false
+                    // If the service is running it reports the exact value.
+                    // Otherwise Android hides the switch and only the user can
+                    // confirm what they just saw in system settings.
+                    val serviceKnows = VpnState.alwaysOn.value != null &&
+                        (VpnState.status.value == VpnStatus.Connected ||
+                            VpnState.status.value == VpnStatus.Connecting)
+                    if (!serviceKnows && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        showAlwaysOnCheck = true
+                    }
+                }
                 if (awaitAutoStartCheck) {
                     awaitAutoStartCheck = false
                     when (autoStartAllowed) {
@@ -349,7 +409,6 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val status by VpnState.status.collectAsState()
     val vpnMessage by VpnState.message.collectAsState()
     val vpnNotice by VpnState.notice.collectAsState()
     val update by UpdateManager.state.collectAsState()
@@ -598,10 +657,14 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     }
 
     fun openVpnSettings() {
+        awaitAlwaysOnCheck = true
         val opened = runCatching {
             context.startActivity(BackgroundAccess.vpnSettingsIntent(context))
         }.isSuccess
-        if (!opened) notice = "Не удалось открыть настройки VPN"
+        if (!opened) {
+            awaitAlwaysOnCheck = false
+            notice = "Не удалось открыть настройки VPN"
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -632,6 +695,13 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
             profiles.isNotEmpty()
         ) {
             connect()
+        }
+    }
+
+    LaunchedEffect(showAlwaysOnPrompt) {
+        if (showAlwaysOnPrompt) {
+            showAlwaysOnStop = true
+            onAlwaysOnPromptConsumed()
         }
     }
 
@@ -669,7 +739,11 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                         update = update,
                         onToggle = {
                             if (status == VpnStatus.Connected || status == VpnStatus.Connecting) {
-                                ProtoGridVpnService.stop(context)
+                                if (alwaysOnVpn == true) {
+                                    showAlwaysOnStop = true
+                                } else {
+                                    ProtoGridVpnService.stop(context)
+                                }
                             } else {
                                 connect()
                             }
@@ -705,43 +779,9 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
 
                     Tab.Routing -> RoutingScreen(
                         status = status,
-                        onApply = ::applyRouting,
-                    )
-
-                    Tab.Monitor -> MonitorScreen(status = status)
-
-                    Tab.Settings -> SettingsScreen(
-                        update = update,
-                        silentNotification = silentNotification,
-                        notificationSpeed = notificationSpeed,
-                        autoStart = autoStart,
-                        autoStartAllowed = autoStartAllowed,
                         autoSelect = autoSelect,
                         autoSelectInterval = autoSelectInterval,
                         autoSelectTolerance = autoSelectTolerance,
-                        notificationsAllowed = notificationsAllowed,
-                        alwaysOnVpn = alwaysOnVpn,
-                        batteryOptimizationIgnored = batteryOptimizationIgnored,
-                        onSilentNotification = {
-                            silentNotification = it
-                            routingSettings.silentNotification = it
-                            ProtoGridVpnService.refreshNotification(context)
-                        },
-                        onNotificationSpeed = {
-                            notificationSpeed = it
-                            routingSettings.notificationSpeed = it
-                            ProtoGridVpnService.refreshNotification(context)
-                        },
-                        onAutoStart = { enabled ->
-                            pendingAutoStart = autoStart
-                            autoStart = enabled
-                            routingSettings.autoStart = enabled
-                            if (enabled) {
-                                showAutoStartHelp = true
-                            } else {
-                                pendingAutoStart = null
-                            }
-                        },
                         onAutoSelect = { enabled ->
                             autoSelect = enabled
                             routingSettings.autoSelect = enabled
@@ -765,6 +805,41 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                                 (status == VpnStatus.Connected || status == VpnStatus.Connecting)
                             ) {
                                 ProtoGridVpnService.reconnect(context)
+                            }
+                        },
+                        onApply = ::applyRouting,
+                    )
+
+                    Tab.Monitor -> MonitorScreen(status = status)
+
+                    Tab.Settings -> SettingsScreen(
+                        update = update,
+                        silentNotification = silentNotification,
+                        notificationSpeed = notificationSpeed,
+                        autoStart = autoStart,
+                        autoStartAllowed = autoStartAllowed,
+                        notificationsAllowed = notificationsAllowed,
+                        alwaysOnVpn = alwaysOnVpn,
+                        alwaysOnNote = alwaysOnNote,
+                        batteryOptimizationIgnored = batteryOptimizationIgnored,
+                        onSilentNotification = {
+                            silentNotification = it
+                            routingSettings.silentNotification = it
+                            ProtoGridVpnService.refreshNotification(context)
+                        },
+                        onNotificationSpeed = {
+                            notificationSpeed = it
+                            routingSettings.notificationSpeed = it
+                            ProtoGridVpnService.refreshNotification(context)
+                        },
+                        onAutoStart = { enabled ->
+                            pendingAutoStart = autoStart
+                            autoStart = enabled
+                            routingSettings.autoStart = enabled
+                            if (enabled) {
+                                showAutoStartHelp = true
+                            } else {
+                                pendingAutoStart = null
                             }
                         },
                         onRequestNotifications = {
@@ -862,6 +937,67 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                         rollbackAutoStart()
                     },
                 ) { Text("Нет / не нашёл") }
+            },
+        )
+    }
+
+    if (showAlwaysOnCheck) {
+        AlertDialog(
+            onDismissRequest = { showAlwaysOnCheck = false },
+            title = { Text("Всегда включённый VPN") },
+            text = {
+                Text(
+                    "Android 12+ не отдаёт приложению состояние этого переключателя. " +
+                        "Что вы видите в системных настройках VPN для ProtoGrid?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        routingSettings.recordAlwaysOnState(true)
+                        knownAlwaysOn = routingSettings.alwaysOnLastKnown
+                        alwaysOnCheckedAt = routingSettings.alwaysOnCheckedAt
+                        showAlwaysOnCheck = false
+                    },
+                ) { Text("Включён") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        routingSettings.recordAlwaysOnState(false)
+                        knownAlwaysOn = routingSettings.alwaysOnLastKnown
+                        alwaysOnCheckedAt = routingSettings.alwaysOnCheckedAt
+                        showAlwaysOnCheck = false
+                    },
+                ) { Text("Выключен") }
+            },
+        )
+    }
+
+    if (showAlwaysOnStop) {
+        AlertDialog(
+            onDismissRequest = { showAlwaysOnStop = false },
+            title = { Text(context.getString(R.string.always_on_stop_title)) },
+            text = {
+                Text(
+                    context.getString(
+                        R.string.notice_always_on_stop,
+                        context.getString(R.string.app_name),
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAlwaysOnStop = false
+                        openVpnSettings()
+                    },
+                ) { Text(context.getString(R.string.always_on_stop_open)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAlwaysOnStop = false }) {
+                    Text(context.getString(R.string.always_on_stop_keep))
+                }
             },
         )
     }
@@ -1607,18 +1743,13 @@ private fun SettingsScreen(
     notificationSpeed: Boolean,
     autoStart: Boolean,
     autoStartAllowed: Boolean?,
-    autoSelect: Boolean,
-    autoSelectInterval: Long,
-    autoSelectTolerance: Long,
     notificationsAllowed: Boolean,
     alwaysOnVpn: Boolean?,
+    alwaysOnNote: String?,
     batteryOptimizationIgnored: Boolean?,
     onSilentNotification: (Boolean) -> Unit,
     onNotificationSpeed: (Boolean) -> Unit,
     onAutoStart: (Boolean) -> Unit,
-    onAutoSelect: (Boolean) -> Unit,
-    onAutoSelectInterval: (Long) -> Unit,
-    onAutoSelectTolerance: (Long) -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -1696,12 +1827,22 @@ private fun SettingsScreen(
                     )
 
                     null -> Text(
-                        text = "Android не даёт приложению проверить «Всегда включённый VPN». " +
-                            "Откройте настройки VPN и убедитесь, что переключатель включён.",
+                        text = "Состояние не проверено: Android 12+ скрывает этот " +
+                            "переключатель от приложений. Откройте настройки VPN — " +
+                            "ProtoGrid запомнит ваш ответ.",
                         color = Pg.faint,
                         fontFamily = Inter,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
+                    )
+                }
+                if (alwaysOnNote != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = alwaysOnNote,
+                        color = Pg.faint,
+                        fontFamily = Inter,
+                        fontSize = 9.sp,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1742,16 +1883,18 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "На Xiaomi, Huawei, Oppo и Vivo автозапуск дополнительно " +
-                        "разрешают в приложении безопасности производителя. Если пункта " +
-                        "нет в списке, откройте настройки приложения и найдите «Автозапуск».",
-                    color = Pg.faint,
-                    fontFamily = Inter,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
+                if (autoStart || autoStartAllowed == false) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "На Xiaomi, Huawei, Oppo и Vivo автозапуск дополнительно " +
+                            "разрешают в приложении безопасности производителя. Если пункта " +
+                            "нет в списке, откройте настройки приложения и найдите «Автозапуск».",
+                        color = Pg.faint,
+                        fontFamily = Inter,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -1799,115 +1942,6 @@ private fun SettingsScreen(
                         text = "Откроется системный запрос «Не ограничивать в фоне». " +
                             "На Xiaomi/HyperOS дополнительно проверьте «Без ограничений» " +
                             "в настройках приложения → Батарея.",
-                        color = Pg.faint,
-                        fontFamily = Inter,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        Panel(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                SectionLabel("Автовыбор сервера")
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Ядро само держит трафик на узле с минимальной задержкой " +
-                        "и переключается, когда текущий начинает тормозить.",
-                    color = Pg.faint,
-                    fontFamily = Inter,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                SettingSwitch(
-                    title = "Автовыбор",
-                    subtitle = "urltest по всем серверам; ручной выбор остаётся в списке",
-                    checked = autoSelect,
-                    onChange = onAutoSelect,
-                )
-                if (autoSelect) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Интервал проверки",
-                        color = Pg.muted,
-                        fontFamily = Inter,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(30L to "30с", 60L to "1м", 180L to "3м", 300L to "5м", 600L to "10м")
-                            .forEach { (seconds, label) ->
-                                val selected = autoSelectInterval == seconds
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(if (selected) Pg.accentSoft else Pg.panel2)
-                                        .border(
-                                            1.dp,
-                                            if (selected) Pg.accentLine else Color.Transparent,
-                                            RoundedCornerShape(7.dp),
-                                        )
-                                        .clickable { onAutoSelectInterval(seconds) }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (selected) Pg.accent2 else Pg.muted,
-                                        fontFamily = Inter,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        fontSize = 10.sp,
-                                    )
-                                }
-                            }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Запас переключения",
-                        color = Pg.muted,
-                        fontFamily = Inter,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(0L to "0", 25L to "25", 50L to "50", 100L to "100", 200L to "200")
-                            .forEach { (millis, label) ->
-                                val selected = autoSelectTolerance == millis
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(if (selected) Pg.accentSoft else Pg.panel2)
-                                        .border(
-                                            1.dp,
-                                            if (selected) Pg.accentLine else Color.Transparent,
-                                            RoundedCornerShape(7.dp),
-                                        )
-                                        .clickable { onAutoSelectTolerance(millis) }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (selected) Pg.accent2 else Pg.muted,
-                                        fontFamily = Inter,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        fontSize = 10.sp,
-                                    )
-                                }
-                            }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Запас — насколько хуже должен стать узел, чтобы ядро " +
-                            "переключилось. 50 мс — разумный компромисс.",
                         color = Pg.faint,
                         fontFamily = Inter,
                         fontSize = 10.sp,

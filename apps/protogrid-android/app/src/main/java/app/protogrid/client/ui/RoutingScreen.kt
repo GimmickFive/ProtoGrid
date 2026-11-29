@@ -29,6 +29,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,6 +84,12 @@ private enum class RouteMode {
 @Composable
 fun RoutingScreen(
     status: VpnStatus,
+    autoSelect: Boolean,
+    autoSelectInterval: Long,
+    autoSelectTolerance: Long,
+    onAutoSelect: (Boolean) -> Unit,
+    onAutoSelectInterval: (Long) -> Unit,
+    onAutoSelectTolerance: (Long) -> Unit,
     onApply: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -160,6 +168,12 @@ fun RoutingScreen(
 
             RouteMode.Traffic -> TrafficRouting(
                 settings = settings,
+                autoSelect = autoSelect,
+                autoSelectInterval = autoSelectInterval,
+                autoSelectTolerance = autoSelectTolerance,
+                onAutoSelect = onAutoSelect,
+                onAutoSelectInterval = onAutoSelectInterval,
+                onAutoSelectTolerance = onAutoSelectTolerance,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -524,7 +538,16 @@ private fun AppIcon(app: AppEntry) {
 }
 
 @Composable
-private fun TrafficRouting(settings: AndroidSettings, modifier: Modifier) {
+private fun TrafficRouting(
+    settings: AndroidSettings,
+    autoSelect: Boolean,
+    autoSelectInterval: Long,
+    autoSelectTolerance: Long,
+    onAutoSelect: (Boolean) -> Unit,
+    onAutoSelectInterval: (Long) -> Unit,
+    onAutoSelectTolerance: (Long) -> Unit,
+    modifier: Modifier,
+) {
     var preset by remember { mutableStateOf(settings.trafficPreset) }
     var finalAction by remember { mutableStateOf(settings.finalAction) }
     var rules by remember { mutableStateOf(settings.customRules) }
@@ -532,6 +555,7 @@ private fun TrafficRouting(settings: AndroidSettings, modifier: Modifier) {
     var presetRules by remember { mutableStateOf<List<TrafficRule>>(emptyList()) }
     var presetRulesLoading by remember { mutableStateOf(true) }
     var copyNotice by remember { mutableStateOf<String?>(null) }
+    var autoSelectExpanded by remember { mutableStateOf(autoSelect) }
 
     LaunchedEffect(preset) {
         if (preset == TrafficPreset.Custom) {
@@ -857,6 +881,126 @@ private fun TrafficRouting(settings: AndroidSettings, modifier: Modifier) {
                 presetRules.forEach { rule ->
                     RuleCard(rule = rule, onDelete = null)
                     Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { autoSelectExpanded = !autoSelectExpanded },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionLabel("Автовыбор сервера", Modifier.weight(1f))
+            Text(
+                text = when {
+                    autoSelectExpanded -> "Скрыть"
+                    autoSelect -> "вкл. · Настроить"
+                    else -> "Настроить"
+                },
+                color = Pg.accent2,
+                fontFamily = Inter,
+                fontWeight = FontWeight.Medium,
+                fontSize = 10.sp,
+            )
+        }
+
+        if (autoSelectExpanded) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Ядро само держит трафик на узле с минимальной задержкой " +
+                    "и переключается, когда текущий начинает тормозить.",
+                color = Pg.faint,
+                fontFamily = Inter,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Panel(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Автовыбор",
+                                color = Pg.text,
+                                fontFamily = Inter,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "urltest по всем серверам; ручной выбор остаётся в списке",
+                                color = Pg.faint,
+                                fontFamily = Inter,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = autoSelect,
+                            onCheckedChange = onAutoSelect,
+                            modifier = Modifier.height(28.dp),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Pg.accent,
+                                uncheckedThumbColor = Pg.muted,
+                                uncheckedTrackColor = Pg.panel2,
+                            ),
+                        )
+                    }
+                    if (autoSelect) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Интервал проверки",
+                            color = Pg.muted,
+                            fontFamily = Inter,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(30L to "30с", 60L to "1м", 180L to "3м", 300L to "5м", 600L to "10м")
+                                .forEach { (seconds, label) ->
+                                    ChoiceChip(
+                                        label = label,
+                                        selected = autoSelectInterval == seconds,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onAutoSelectInterval(seconds) },
+                                    )
+                                }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Запас переключения",
+                            color = Pg.muted,
+                            fontFamily = Inter,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(0L to "0", 25L to "25", 50L to "50", 100L to "100", 200L to "200")
+                                .forEach { (millis, label) ->
+                                    ChoiceChip(
+                                        label = label,
+                                        selected = autoSelectTolerance == millis,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onAutoSelectTolerance(millis) },
+                                    )
+                                }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Запас — насколько хуже должен стать узел, чтобы ядро " +
+                                "переключилось. 50 мс — разумный компромисс.",
+                            color = Pg.faint,
+                            fontFamily = Inter,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                        )
+                    }
                 }
             }
         }

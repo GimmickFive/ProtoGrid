@@ -288,6 +288,10 @@ class ProtoGridVpnService :
             BackgroundAccess.alwaysOnPackage(this) == packageName
         }
         VpnState.setAlwaysOn(enabled)
+        // Persist the exact value while the service is allowed to read it.
+        // The settings screen uses it when the service is stopped and Android
+        // hides the always-on package from the UI process.
+        runCatching { AndroidSettings(this).recordAlwaysOnState(enabled) }
         // The always-on notice only makes sense while the system still owns
         // the tunnel; drop it as soon as the user turns the mode off.
         if (!enabled) VpnState.setNotice(null)
