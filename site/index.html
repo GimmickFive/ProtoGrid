@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.6.0-beta",
+      "softwareVersion": "0.6.1",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,13 +157,13 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.6.0-beta</p>
-            <h3>Публичная бета: фейловер и переключение без разрыва</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.6.1</p>
+            <h3>Патч: подписки с HWID снова загружаются</h3>
             <p>
-              Если узел перестал пропускать трафик, ProtoGrid сам перейдёт на следующий,
-              а смена сервера в списке больше не перезапускает ядро. QUIC по UDP/443
-              блокируется по умолчанию, чтобы не утекал реальный IP; на Android смена
-              сервера и маршрутизации работает и при «Всегда включённом VPN».
+              Панели вроде Remnawave отвечали 404 на валидную ссылку, если клиент
+              не присылал идентификатор устройства. Теперь ProtoGrid отправляет
+              стабильный <code>x-hwid</code> на десктопе и Android, а при
+              исчерпанном лимите устройств показывает понятную ошибку вместо 404.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

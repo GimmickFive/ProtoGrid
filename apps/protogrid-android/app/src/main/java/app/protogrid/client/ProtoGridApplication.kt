@@ -3,6 +3,8 @@ package app.protogrid.client
 import android.app.Application
 import android.os.Build
 import android.util.Log
+import app.protogrid.client.data.SubscriptionScheduler
+import app.protogrid.client.data.SubscriptionWorker
 import app.protogrid.client.vpn.TrafficMonitor
 import app.protogrid.client.widget.ProtoGridWidget
 import io.nekohasekai.libbox.Libbox
@@ -18,6 +20,11 @@ class ProtoGridApplication : Application() {
         // killed; restore chart history before any UI or widget reads it.
         TrafficMonitor.restore(this)
         setupLibbox()
+        SubscriptionWorker.ensureChannel(this)
+        // WorkManager persists periodic work across reboots, but re-syncing on
+        // start also picks up subscriptions added before the worker existed.
+        runCatching { SubscriptionScheduler.sync(this) }
+            .onFailure { Log.w(TAG, "subscription scheduling failed", it) }
         // Existing widgets keep the old RemoteViews after an APK update until
         // the next tunnel state change; refresh them once on app start.
         runCatching { ProtoGridWidget.updateAll(this) }

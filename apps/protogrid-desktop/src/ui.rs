@@ -8,8 +8,9 @@ use egui::{
     Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 use protogrid_core::model::{
-    detect_preset, CoreCapabilities, CoreKind, CustomProfile, Protocol, RoutingPreset, RoutingRule,
-    RuleAction, RuleKind, Security, Server, Settings, Subscription, Transport,
+    detect_preset, AutoSelectStrategy, CoreCapabilities, CoreKind, CustomProfile, Protocol,
+    RoutingPreset, RoutingRule, RuleAction, RuleKind, Security, Server, Settings, Subscription,
+    Transport,
 };
 
 use crate::engine::{
@@ -6545,11 +6546,75 @@ fn settings_dns(
                 ui,
                 p,
                 "Автовыбор сервера",
-                "urltest: выбирать узел с минимальным HTTP TTFB",
+                "Держать трафик на лучшем узле, не переключаясь вручную",
                 |ui| {
                     switch(ui, p, &mut draft.auto_select);
                 },
             );
+            if draft.auto_select {
+                set_row_if(
+                    ui,
+                    p,
+                    "Стратегия автовыбора",
+                    "Xray: по пингу, нагрузке, случайно или по кругу",
+                    draft.core == CoreKind::Xray,
+                    "У sing-box есть только urltest по задержке.",
+                    |ui| {
+                        egui::ComboBox::from_id_salt("auto_select_strategy")
+                            .selected_text(draft.auto_select_strategy.label())
+                            .width(170.0)
+                            .show_ui(ui, |ui| {
+                                for strategy in AutoSelectStrategy::ALL {
+                                    if ui
+                                        .selectable_label(
+                                            draft.auto_select_strategy == strategy,
+                                            strategy.label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        draft.auto_select_strategy = strategy;
+                                    }
+                                }
+                            });
+                    },
+                );
+                set_row(
+                    ui,
+                    p,
+                    "Интервал проверки",
+                    "Как часто ядро перепроверяет узлы, секунды",
+                    |ui| {
+                        styled_control(
+                            ui,
+                            p,
+                            110.0,
+                            egui::DragValue::new(&mut draft.auto_select_interval_secs)
+                                .range(30..=3600)
+                                .speed(5.0)
+                                .suffix(" с"),
+                        );
+                    },
+                );
+                set_row_if(
+                    ui,
+                    p,
+                    "Запас urltest",
+                    "Насколько хуже должен стать узел, чтобы sing-box переключился, мс",
+                    draft.core.is_singbox_like(),
+                    "Параметр есть только у sing-box urltest.",
+                    |ui| {
+                        styled_control(
+                            ui,
+                            p,
+                            110.0,
+                            egui::DragValue::new(&mut draft.auto_select_tolerance_ms)
+                                .range(0..=2_000)
+                                .speed(5.0)
+                                .suffix(" мс"),
+                        );
+                    },
+                );
+            }
             set_row(
                 ui,
                 p,
@@ -7061,10 +7126,10 @@ fn settings_updates(ui: &mut Ui, p: &Palette, snapshot: &Snapshot, engine: &Engi
                     "Для этой платформы нет готового файла — откройте страницу релиза."
                         .to_string()
                 } else {
-                    let action = if available.asset_name.to_ascii_lowercase().ends_with(".exe") {
-                        "Запустите установщик"
+                    let action = if cfg!(target_os = "windows") {
+                        "Нажмите «Установить»: ProtoGrid закроется, обновится и запустится снова"
                     } else {
-                        "Закройте ProtoGrid и распакуйте архив поверх папки с приложением"
+                        "Автоустановка сейчас доступна в Windows; откройте папку или страницу релиза"
                     };
                     let size = if available.asset_size > 0 {
                         format!("Файл {}. ", bytes_f(available.asset_size as f64))
@@ -7142,6 +7207,18 @@ fn settings_updates(ui: &mut Ui, p: &Palette, snapshot: &Snapshot, engine: &Engi
             if update.downloading {
                 ui.spinner();
             } else if update.downloaded.is_some() {
+                if cfg!(target_os = "windows")
+                    && action_button(
+                        ui,
+                        p,
+                        egui_phosphor::regular::POWER,
+                        "Установить и перезапустить",
+                        BtnKind::Primary,
+                    )
+                    .clicked()
+                {
+                    engine.install_update();
+                }
                 if action_button(
                     ui,
                     p,

@@ -125,6 +125,25 @@ class AndroidSettings(context: Context) {
             prefs.edit().putString(KEY_FINAL_ACTION, value.id).apply()
         }
 
+    /** Let the sing-box-like core keep the fastest node with urltest. */
+    var autoSelect: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SELECT, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_SELECT, value).apply()
+        }
+
+    var autoSelectIntervalSeconds: Long
+        get() = prefs.getLong(KEY_AUTO_SELECT_INTERVAL, 180L).coerceIn(30L, 3600L)
+        set(value) {
+            prefs.edit().putLong(KEY_AUTO_SELECT_INTERVAL, value.coerceIn(30L, 3600L)).apply()
+        }
+
+    var autoSelectToleranceMs: Long
+        get() = prefs.getLong(KEY_AUTO_SELECT_TOLERANCE, 50L).coerceIn(0L, 2000L)
+        set(value) {
+            prefs.edit().putLong(KEY_AUTO_SELECT_TOLERANCE, value.coerceIn(0L, 2000L)).apply()
+        }
+
     var customRules: List<TrafficRule>
         get() {
             val raw = prefs.getString(KEY_RULES, null) ?: return emptyList()
@@ -182,6 +201,9 @@ class AndroidSettings(context: Context) {
         put("final_action", finalAction.id)
         put("rule_set_dir", rulesetDir.absolutePath)
         put("rules", JSONArray().apply { customRules.forEach { put(it.toJson()) } })
+        put("auto_select", autoSelect)
+        put("auto_select_interval_secs", autoSelectIntervalSeconds)
+        put("auto_select_tolerance_ms", autoSelectToleranceMs)
     }.toString()
 
     fun perAppSummary(): String = when (perAppMode) {
@@ -201,5 +223,8 @@ class AndroidSettings(context: Context) {
         const val KEY_SILENT_NOTIFICATION = "silent_notification"
         const val KEY_NOTIFICATION_SPEED = "notification_speed"
         const val KEY_AUTO_START = "auto_start"
+        const val KEY_AUTO_SELECT = "auto_select"
+        const val KEY_AUTO_SELECT_INTERVAL = "auto_select_interval"
+        const val KEY_AUTO_SELECT_TOLERANCE = "auto_select_tolerance"
     }
 }

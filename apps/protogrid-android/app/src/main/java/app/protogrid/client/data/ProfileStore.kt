@@ -30,6 +30,10 @@ data class SubscriptionInfo(
     val url: String,
     val displayUrl: String,
     val autoUpdate: Boolean,
+    val updateIntervalHours: Long,
+    val notifyUpdates: Boolean,
+    val updateOnOpen: Boolean,
+    val connectOnOpen: Boolean,
     val lastUpdated: Long?,
     val upload: Long,
     val download: Long,
@@ -169,6 +173,12 @@ class ProfileStore(context: Context) {
                             displayUrl(item.optString("url"))
                         },
                         autoUpdate = item.optBoolean("auto_update", true),
+                        updateIntervalHours = item
+                            .optLong("update_interval_hours", DEFAULT_UPDATE_INTERVAL_HOURS)
+                            .coerceIn(MIN_UPDATE_INTERVAL_HOURS, MAX_UPDATE_INTERVAL_HOURS),
+                        notifyUpdates = item.optBoolean("notify_updates", true),
+                        updateOnOpen = item.optBoolean("update_on_open", true),
+                        connectOnOpen = item.optBoolean("connect_on_open", false),
                         lastUpdated = item.optLong("last_updated", 0).takeIf { it > 0 },
                         upload = userinfo?.optLong("upload", 0) ?: 0,
                         download = userinfo?.optLong("download", 0) ?: 0,
@@ -183,7 +193,10 @@ class ProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /** Creates a subscription and adds its servers in one pass. */
-    fun addSubscription(rawUrl: String, name: String): ImportResult {
+    fun addSubscription(rawUrl: String, name: String): ImportResult =
+        synchronized(SUBSCRIPTION_LOCK) { addSubscriptionLocked(rawUrl, name) }
+
+    private fun addSubscriptionLocked(rawUrl: String, name: String): ImportResult {
         val url = rawUrl.trim()
         if (url.isBlank()) return ImportResult(0, listOf("пустой адрес подписки"))
         val fetched = fetchSubscription(url)
@@ -204,6 +217,10 @@ class ProfileStore(context: Context) {
                 put("url", url)
                 put("display_url", display)
                 put("auto_update", true)
+                put("update_interval_hours", DEFAULT_UPDATE_INTERVAL_HOURS)
+                put("notify_updates", true)
+                put("update_on_open", true)
+                put("connect_on_open", false)
                 put("last_updated", nowSeconds())
                 fetched.userinfo?.let { put("userinfo", it) }
             },
@@ -214,7 +231,10 @@ class ProfileStore(context: Context) {
     }
 
     /** Re-downloads a subscription and replaces its servers in place. */
-    fun refreshSubscription(id: String): ImportResult {
+    fun refreshSubscription(id: String): ImportResult =
+        synchronized(SUBSCRIPTION_LOCK) { refreshSubscriptionLocked(id) }
+
+    private fun refreshSubscriptionLocked(id: String): ImportResult {
         val subscriptions = storedSubscriptions()
         val index = indexOfSubscription(subscriptions, id)
         if (index < 0) return ImportResult(0, listOf("подписка не найдена"))
@@ -248,7 +268,10 @@ class ProfileStore(context: Context) {
         return ImportResult(added, fetched.errors)
     }
 
-    fun deleteSubscription(id: String) {
+    fun deleteSubscription(id: String) =
+        synchronized(SUBSCRIPTION_LOCK) { deleteSubscriptionLocked(id) }
+
+    private fun deleteSubscriptionLocked(id: String) {
         val subscriptions = storedSubscriptions()
         val remainingSubscriptions = JSONArray()
         for (index in 0 until subscriptions.length()) {
@@ -268,19 +291,69 @@ class ProfileStore(context: Context) {
     }
 
     fun setSubscriptionAutoUpdate(id: String, enabled: Boolean) {
-        val subscriptions = storedSubscriptions()
-        val index = indexOfSubscription(subscriptions, id)
-        if (index < 0) return
-        subscriptions.optJSONObject(index)?.put("auto_update", enabled)
-        saveSubscriptions(subscriptions)
+        updateSubscription(id) { it.put("auto_update", enabled) }
     }
 
-    /** Subscriptions whose auto-update is due (older than 12 hours). */
-    fun staleSubscriptionIds(): List<String> {
+    fun setSubscriptionInterval(id: String, hours: Long) {
+        val clamped = hours.coerceIn(MIN_UPDATE_INTERVAL_HOURS, MAX_UPDATE_INTERVAL_HOURS)
+        updateSubscription(id) { it.put("update_interval_hours", clamped) }
+    }
+
+    fun setSubscriptionNotify(id: String, enabled: Boolean) {
+        updateSubscription(id) { it.put("notify_updates", enabled) }
+    }
+
+    fun setSubscriptionUpdateOnOpen(id: String, enabled: Boolean) {
+        updateSubscription(id) { it.put("update_on_open", enabled) }
+    }
+
+    fun setSubscriptionConnectOnOpen(id: String, enabled: Boolean) {
+        updateSubscription(id) { it.put("connect_on_open", enabled) }
+    }
+
+    /**
+     * Subscriptions whose next automatic refresh is due. With [onOpen] the
+     * per-subscription "update on open" switch is honoured; the periodic
+     * worker ignores it and always refreshes what is due.
+     */
+    fun dueSubscriptionIds(onOpen: Boolean = false): List<String> {
         val now = nowSeconds()
         return subscriptions()
-            .filter { it.autoUpdate && it.lastUpdated != null && now - it.lastUpdated > STALE_SECONDS }
+            .filter { sub ->
+                sub.autoUpdate &&
+                    (!onOpen || sub.updateOnOpen) &&
+                    (sub.lastUpdated == null ||
+                        now - sub.lastUpdated >= sub.updateIntervalHours * 3600)
+            }
             .map { it.id }
+    }
+
+    /** Kept for callers that only need "the app was opened" semantics. */
+    fun staleSubscriptionIds(): List<String> = dueSubscriptionIds(onOpen = true)
+
+    /** Subscription that owns the active server, if any. */
+    fun activeSubscriptionId(): String? {
+        val active = activeId() ?: return null
+        val array = storedServers()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            if (item.optString("id") == active) {
+                return subscriptionIdOf(item).takeIf { it.isNotBlank() }
+            }
+        }
+        return null
+    }
+
+    private inline fun updateSubscription(id: String, edit: (JSONObject) -> Unit) {
+        synchronized(SUBSCRIPTION_LOCK) {
+            val subscriptions = storedSubscriptions()
+            val index = indexOfSubscription(subscriptions, id)
+            if (index < 0) return
+            val record = subscriptions.optJSONObject(index) ?: return
+            edit(record)
+            subscriptions.put(index, record)
+            saveSubscriptions(subscriptions)
+        }
     }
 
     // --- Internals -----------------------------------------------------------
@@ -296,7 +369,7 @@ class ProfileStore(context: Context) {
 
     private fun fetchSubscription(url: String): Fetched? {
         lastFetchError = null
-        val raw = runCatching { CoreBridge.fetchSubscription(url) }.getOrElse {
+        val raw = runCatching { CoreBridge.fetchSubscription(url, hwid()) }.getOrElse {
             lastFetchError = it.message ?: "не удалось загрузить подписку"
             return null
         }
@@ -466,11 +539,28 @@ class ProfileStore(context: Context) {
         return trimmed.substringBefore('?').substringBefore('#')
     }
 
+    /**
+     * Stable per-install id for panels with HWID enforcement: without an
+     * `x-hwid` header they answer 404 even for a valid subscription, and a new
+     * id on every refresh would burn the provider's device limit.
+     */
+    private fun hwid(): String {
+        prefs.getString(KEY_HWID, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val id = UUID.randomUUID().toString().replace("-", "")
+        prefs.edit().putString(KEY_HWID, id).commit()
+        return id
+    }
+
     private companion object {
+        /** Serializes background workers and the manual refresh button. */
+        val SUBSCRIPTION_LOCK = Any()
         const val PREFS = "protogrid"
         const val KEY_SERVERS = "servers"
         const val KEY_ACTIVE = "active"
+        const val KEY_HWID = "hwid"
         const val KEY_SUBSCRIPTIONS = "subscriptions"
-        const val STALE_SECONDS = 12L * 60 * 60
+        const val DEFAULT_UPDATE_INTERVAL_HOURS = 12L
+        const val MIN_UPDATE_INTERVAL_HOURS = 1L
+        const val MAX_UPDATE_INTERVAL_HOURS = 730L
     }
 }

@@ -104,6 +104,7 @@ import app.protogrid.client.data.BackgroundAccess
 import app.protogrid.client.data.ProfileStore
 import app.protogrid.client.data.ProfileSummary
 import app.protogrid.client.data.SubscriptionInfo
+import app.protogrid.client.data.SubscriptionScheduler
 import app.protogrid.client.qr.QrImage
 import app.protogrid.client.ui.BrandLogo
 import app.protogrid.client.ui.GhostButton
@@ -183,7 +184,12 @@ private const val CORE_VERSION = "1.14.4"
 /** Display name of the core linked into this flavor's libbox.aar. */
 private val CORE_LABEL = if (BuildConfig.LITE_CORE) "ProtoGrid-core Lite" else "ProtoGrid-core"
 
-private enum class AutonomyAction { APP_SETTINGS, VPN_SETTINGS, VPN_PERMISSION }
+private enum class AutonomyAction {
+    APP_SETTINGS,
+    VPN_SETTINGS,
+    VPN_PERMISSION,
+    BATTERY_SETTINGS,
+}
 
 private data class AutonomyIssue(
     val label: String,
@@ -233,9 +239,15 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     var notice by remember { mutableStateOf<String?>(null) }
     var silentNotification by remember { mutableStateOf(routingSettings.silentNotification) }
     var notificationSpeed by remember { mutableStateOf(routingSettings.notificationSpeed) }
+    var autoSelect by remember { mutableStateOf(routingSettings.autoSelect) }
+    var autoSelectInterval by remember { mutableStateOf(routingSettings.autoSelectIntervalSeconds) }
+    var autoSelectTolerance by remember { mutableStateOf(routingSettings.autoSelectToleranceMs) }
     var autoStart by remember { mutableStateOf(routingSettings.autoStart) }
     var autoStartAllowed by remember { mutableStateOf(BackgroundAccess.autoStartAllowed(context)) }
     var notificationsAllowed by remember { mutableStateOf(areNotificationsAllowed(context)) }
+    var batteryOptimizationIgnored by remember {
+        mutableStateOf(BackgroundAccess.batteryOptimizationIgnored(context))
+    }
     // Android 10+: only VpnService.isAlwaysOn() is reliable, and it is exposed
     // by the running service as a flow (refreshed every few seconds). Older
     // versions still allow reading the hidden secure setting from an Activity.
@@ -273,6 +285,12 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
         if (autoStartAllowed == false) {
             add(AutonomyIssue("Автозапуск запрещён системой", AutonomyAction.APP_SETTINGS))
         }
+        // Only warn when the user actually asked for background survival.
+        // Otherwise a stock Android device would show a red plate on first
+        // launch even though the foreground VPN works fine.
+        if (batteryOptimizationIgnored == false && (autoStart || alwaysOnVpn == true)) {
+            add(AutonomyIssue("Батарея: фон ограничен", AutonomyAction.BATTERY_SETTINGS))
+        }
     }
 
     fun commitAutoStart() {
@@ -299,9 +317,13 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                 // this composition; keep the switches in sync on every return.
                 silentNotification = routingSettings.silentNotification
                 notificationSpeed = routingSettings.notificationSpeed
+                autoSelect = routingSettings.autoSelect
+                autoSelectInterval = routingSettings.autoSelectIntervalSeconds
+                autoSelectTolerance = routingSettings.autoSelectToleranceMs
                 autoStart = routingSettings.autoStart
                 autoStartAllowed = BackgroundAccess.autoStartAllowed(context)
                 notificationsAllowed = areNotificationsAllowed(context)
+                batteryOptimizationIgnored = BackgroundAccess.batteryOptimizationIgnored(context)
                 legacyAlwaysOn = isAlwaysOnVpnEnabled(context)
                 vpnPermissionGranted = VpnService.prepare(context) == null
                 ProtoGridWidget.updateAll(context)
@@ -370,6 +392,21 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     LaunchedEffect(Unit) {
         if (!areNotificationsAllowed(context)) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val batteryRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        batteryOptimizationIgnored = BackgroundAccess.batteryOptimizationIgnored(context)
+    }
+
+    fun requestBatteryExemption() {
+        val launched = runCatching {
+            batteryRequest.launch(BackgroundAccess.requestIgnoreBatteryIntent(context))
+        }.isSuccess
+        if (!launched && !BackgroundAccess.openBatterySettings(context)) {
+            notice = "Не удалось открыть настройки батареи"
         }
     }
 
@@ -469,6 +506,9 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
             reload()
             busy = null
             if (result.added > 0) {
+                subscriptions.firstOrNull { it.url == url.trim() }?.let {
+                    SubscriptionScheduler.syncOne(context, it.id, forceReschedule = false)
+                }
                 showImport = false
                 goToTab(Tab.Servers)
                 notice = "Подписка добавлена: ${result.added} ${profilesWord(result.added)}" +
@@ -499,6 +539,7 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
             val result = withContext(Dispatchers.IO) { store.refreshSubscription(sub.id) }
             reload()
             busy = null
+            SubscriptionScheduler.syncOne(context, sub.id)
             notice = when {
                 result.errors.isNotEmpty() -> result.errors.joinToString("\n")
                 else -> "Подписка обновлена: ${result.added} ${profilesWord(result.added)}"
@@ -509,6 +550,7 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     fun deleteSubscription(sub: SubscriptionInfo) {
         val previousActive = activeId
         store.deleteSubscription(sub.id)
+        SubscriptionScheduler.cancelOne(context, sub.id)
         reload()
         notice = "Подписка «${sub.name}» удалена"
         handleServersAfterDelete(previousActive)
@@ -516,6 +558,32 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
 
     fun setAutoUpdate(sub: SubscriptionInfo, enabled: Boolean) {
         store.setSubscriptionAutoUpdate(sub.id, enabled)
+        if (enabled) {
+            SubscriptionScheduler.syncOne(context, sub.id)
+        } else {
+            SubscriptionScheduler.cancelOne(context, sub.id)
+        }
+        reload()
+    }
+
+    fun setUpdateInterval(sub: SubscriptionInfo, hours: Long) {
+        store.setSubscriptionInterval(sub.id, hours)
+        SubscriptionScheduler.syncOne(context, sub.id)
+        reload()
+    }
+
+    fun setUpdateNotify(sub: SubscriptionInfo, enabled: Boolean) {
+        store.setSubscriptionNotify(sub.id, enabled)
+        reload()
+    }
+
+    fun setUpdateOnOpen(sub: SubscriptionInfo, enabled: Boolean) {
+        store.setSubscriptionUpdateOnOpen(sub.id, enabled)
+        reload()
+    }
+
+    fun setConnectOnOpen(sub: SubscriptionInfo, enabled: Boolean) {
+        store.setSubscriptionConnectOnOpen(sub.id, enabled)
         reload()
     }
 
@@ -537,17 +605,33 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
     }
 
     LaunchedEffect(Unit) {
-        val stale = store.staleSubscriptionIds()
-        if (stale.isNotEmpty()) {
+        SubscriptionScheduler.sync(context)
+        val due = store.dueSubscriptionIds(onOpen = true)
+        if (due.isNotEmpty()) {
             reconnectScope.launch {
                 var failed = false
-                for (id in stale) {
+                for (id in due) {
                     val result = withContext(Dispatchers.IO) { store.refreshSubscription(id) }
                     if (result.errors.isNotEmpty()) failed = true
+                    SubscriptionScheduler.syncOne(context, id)
                 }
                 reload()
                 if (failed) notice = "Не удалось обновить часть подписок"
             }
+        }
+        // Happ's "connect on open": only the subscription that owns the
+        // active server can request this, so a background subscription never
+        // hijacks the tunnel.
+        val activeSub = store.activeSubscriptionId()
+        val shouldConnect = subscriptions
+            .firstOrNull { it.id == activeSub }
+            ?.connectOnOpen == true
+        if (shouldConnect &&
+            vpnPermissionGranted &&
+            status == VpnStatus.Stopped &&
+            profiles.isNotEmpty()
+        ) {
+            connect()
         }
     }
 
@@ -596,6 +680,7 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                         onOpenTraffic = { goToTab(Tab.Monitor) },
                         onOpenSettings = { goToTab(Tab.Settings) },
                         onOpenVpnSettings = ::openVpnSettings,
+                        onOpenBatterySettings = ::requestBatteryExemption,
                         onRequestVpnPermission = { connect() },
                         autonomyIssues = autonomyIssues,
                         routingSummary = "${routingSettings.trafficPreset.label} · ${routingSettings.perAppSummary()}",
@@ -612,6 +697,10 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                         onRefreshSubscription = ::refreshSubscription,
                         onDeleteSubscription = ::deleteSubscription,
                         onAutoUpdate = ::setAutoUpdate,
+                        onUpdateInterval = ::setUpdateInterval,
+                        onUpdateNotify = ::setUpdateNotify,
+                        onUpdateOnOpen = ::setUpdateOnOpen,
+                        onConnectOnOpen = ::setConnectOnOpen,
                     )
 
                     Tab.Routing -> RoutingScreen(
@@ -627,8 +716,12 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                         notificationSpeed = notificationSpeed,
                         autoStart = autoStart,
                         autoStartAllowed = autoStartAllowed,
+                        autoSelect = autoSelect,
+                        autoSelectInterval = autoSelectInterval,
+                        autoSelectTolerance = autoSelectTolerance,
                         notificationsAllowed = notificationsAllowed,
                         alwaysOnVpn = alwaysOnVpn,
+                        batteryOptimizationIgnored = batteryOptimizationIgnored,
                         onSilentNotification = {
                             silentNotification = it
                             routingSettings.silentNotification = it
@@ -649,6 +742,31 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                                 pendingAutoStart = null
                             }
                         },
+                        onAutoSelect = { enabled ->
+                            autoSelect = enabled
+                            routingSettings.autoSelect = enabled
+                            if (status == VpnStatus.Connected || status == VpnStatus.Connecting) {
+                                ProtoGridVpnService.reconnect(context)
+                            }
+                        },
+                        onAutoSelectInterval = { seconds ->
+                            autoSelectInterval = seconds
+                            routingSettings.autoSelectIntervalSeconds = seconds
+                            if (autoSelect &&
+                                (status == VpnStatus.Connected || status == VpnStatus.Connecting)
+                            ) {
+                                ProtoGridVpnService.reconnect(context)
+                            }
+                        },
+                        onAutoSelectTolerance = { millis ->
+                            autoSelectTolerance = millis
+                            routingSettings.autoSelectToleranceMs = millis
+                            if (autoSelect &&
+                                (status == VpnStatus.Connected || status == VpnStatus.Connecting)
+                            ) {
+                                ProtoGridVpnService.reconnect(context)
+                            }
+                        },
                         onRequestNotifications = {
                             runCatching {
                                 context.startActivity(
@@ -656,6 +774,7 @@ private fun ProtoGridApp(deepLink: String? = null, onDeepLinkConsumed: () -> Uni
                                 )
                             }
                         },
+                        onOpenBatterySettings = ::requestBatteryExemption,
                         onOpenVpnSettings = ::openVpnSettings,
                         onPinWidget = ::pinWidget,
                     )
@@ -895,6 +1014,7 @@ private fun OverviewScreen(
     onOpenTraffic: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenVpnSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onRequestVpnPermission: () -> Unit,
     autonomyIssues: List<AutonomyIssue>,
     routingSummary: String,
@@ -909,6 +1029,7 @@ private fun OverviewScreen(
             autonomyIssues,
             onOpenSettings,
             onOpenVpnSettings,
+            onOpenBatterySettings,
             onRequestVpnPermission,
         )
 
@@ -1098,6 +1219,7 @@ private fun AutonomyWarnings(
     issues: List<AutonomyIssue>,
     onOpenSettings: () -> Unit,
     onOpenVpnSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onRequestVpnPermission: () -> Unit,
 ) {
     if (issues.isEmpty()) return
@@ -1117,6 +1239,7 @@ private fun AutonomyWarnings(
             AutonomyAction.APP_SETTINGS -> onOpenSettings
             AutonomyAction.VPN_SETTINGS -> onOpenVpnSettings
             AutonomyAction.VPN_PERMISSION -> onRequestVpnPermission
+            AutonomyAction.BATTERY_SETTINGS -> onOpenBatterySettings
         }
         Row(
             modifier = Modifier
@@ -1484,13 +1607,21 @@ private fun SettingsScreen(
     notificationSpeed: Boolean,
     autoStart: Boolean,
     autoStartAllowed: Boolean?,
+    autoSelect: Boolean,
+    autoSelectInterval: Long,
+    autoSelectTolerance: Long,
     notificationsAllowed: Boolean,
     alwaysOnVpn: Boolean?,
+    batteryOptimizationIgnored: Boolean?,
     onSilentNotification: (Boolean) -> Unit,
     onNotificationSpeed: (Boolean) -> Unit,
     onAutoStart: (Boolean) -> Unit,
+    onAutoSelect: (Boolean) -> Unit,
+    onAutoSelectInterval: (Long) -> Unit,
+    onAutoSelectTolerance: (Long) -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenVpnSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onPinWidget: () -> Boolean,
 ) {
     var pinHint by remember { mutableStateOf(false) }
@@ -1621,15 +1752,168 @@ private fun SettingsScreen(
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        painter = painterResource(
+                            when (batteryOptimizationIgnored) {
+                                true -> R.drawable.ic_check
+                                false -> R.drawable.ic_close
+                                null -> R.drawable.ic_settings
+                            },
+                        ),
+                        contentDescription = null,
+                        tint = when (batteryOptimizationIgnored) {
+                            true -> Pg.green
+                            false -> Pg.amber
+                            null -> Pg.faint
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when (batteryOptimizationIgnored) {
+                            true -> "Батарея: фон не ограничен"
+                            false -> "Батарея: фон ограничен — туннель может отключаться"
+                            null -> "Батарея: состояние проверить нельзя"
+                        },
+                        color = when (batteryOptimizationIgnored) {
+                            true -> Pg.green
+                            false -> Pg.amber
+                            null -> Pg.faint
+                        },
+                        fontFamily = Inter,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                }
+                if (batteryOptimizationIgnored != true) {
+                    Spacer(Modifier.height(8.dp))
+                    GhostButton(
+                        text = "Разрешить работу в фоне",
+                        onClick = onOpenBatterySettings,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Откроется системный запрос «Не ограничивать в фоне». " +
+                            "На Xiaomi/HyperOS дополнительно проверьте «Без ограничений» " +
+                            "в настройках приложения → Батарея.",
+                        color = Pg.faint,
+                        fontFamily = Inter,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Panel(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                SectionLabel("Автовыбор сервера")
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Если на такой прошивке туннель всё же отключается, включите " +
-                        "«Без ограничений» в системных настройках ProtoGrid → Батарея.",
+                    text = "Ядро само держит трафик на узле с минимальной задержкой " +
+                        "и переключается, когда текущий начинает тормозить.",
                     color = Pg.faint,
                     fontFamily = Inter,
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                 )
+                Spacer(Modifier.height(10.dp))
+                SettingSwitch(
+                    title = "Автовыбор",
+                    subtitle = "urltest по всем серверам; ручной выбор остаётся в списке",
+                    checked = autoSelect,
+                    onChange = onAutoSelect,
+                )
+                if (autoSelect) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Интервал проверки",
+                        color = Pg.muted,
+                        fontFamily = Inter,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(30L to "30с", 60L to "1м", 180L to "3м", 300L to "5м", 600L to "10м")
+                            .forEach { (seconds, label) ->
+                                val selected = autoSelectInterval == seconds
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) Pg.accentSoft else Pg.panel2)
+                                        .border(
+                                            1.dp,
+                                            if (selected) Pg.accentLine else Color.Transparent,
+                                            RoundedCornerShape(7.dp),
+                                        )
+                                        .clickable { onAutoSelectInterval(seconds) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Pg.accent2 else Pg.muted,
+                                        fontFamily = Inter,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Запас переключения",
+                        color = Pg.muted,
+                        fontFamily = Inter,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(0L to "0", 25L to "25", 50L to "50", 100L to "100", 200L to "200")
+                            .forEach { (millis, label) ->
+                                val selected = autoSelectTolerance == millis
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) Pg.accentSoft else Pg.panel2)
+                                        .border(
+                                            1.dp,
+                                            if (selected) Pg.accentLine else Color.Transparent,
+                                            RoundedCornerShape(7.dp),
+                                        )
+                                        .clickable { onAutoSelectTolerance(millis) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Pg.accent2 else Pg.muted,
+                                        fontFamily = Inter,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Запас — насколько хуже должен стать узел, чтобы ядро " +
+                            "переключилось. 50 мс — разумный компромисс.",
+                        color = Pg.faint,
+                        fontFamily = Inter,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                }
             }
         }
 
@@ -1851,6 +2135,10 @@ private fun ServersScreen(
     onRefreshSubscription: (SubscriptionInfo) -> Unit,
     onDeleteSubscription: (SubscriptionInfo) -> Unit,
     onAutoUpdate: (SubscriptionInfo, Boolean) -> Unit,
+    onUpdateInterval: (SubscriptionInfo, Long) -> Unit,
+    onUpdateNotify: (SubscriptionInfo, Boolean) -> Unit,
+    onUpdateOnOpen: (SubscriptionInfo, Boolean) -> Unit,
+    onConnectOnOpen: (SubscriptionInfo, Boolean) -> Unit,
 ) {
     var section by remember {
         mutableStateOf(
@@ -1939,6 +2227,10 @@ private fun ServersScreen(
                                 onRefresh = { onRefreshSubscription(sub) },
                                 onDelete = { onDeleteSubscription(sub) },
                                 onAutoUpdate = { onAutoUpdate(sub, it) },
+                                onUpdateInterval = { onUpdateInterval(sub, it) },
+                                onUpdateNotify = { onUpdateNotify(sub, it) },
+                                onUpdateOnOpen = { onUpdateOnOpen(sub, it) },
+                                onConnectOnOpen = { onConnectOnOpen(sub, it) },
                             )
                         }
                     }
@@ -1996,7 +2288,12 @@ private fun SubscriptionCard(
     onRefresh: () -> Unit,
     onDelete: () -> Unit,
     onAutoUpdate: (Boolean) -> Unit,
+    onUpdateInterval: (Long) -> Unit,
+    onUpdateNotify: (Boolean) -> Unit,
+    onUpdateOnOpen: (Boolean) -> Unit,
+    onConnectOnOpen: (Boolean) -> Unit,
 ) {
+    var showSettings by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis() / 1000
     val fraction = if (sub.total > 0) {
         (sub.used.toFloat() / sub.total.toFloat()).coerceIn(0f, 1f)
@@ -2140,6 +2437,18 @@ private fun SubscriptionCard(
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(
+                    onClick = { showSettings = !showSettings },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Pg.muted),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (showSettings) "Скрыть" else "Настройки",
+                        fontFamily = Inter,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                    )
+                }
+                TextButton(
                     onClick = onDelete,
                     enabled = !busy,
                     colors = ButtonDefaults.textButtonColors(
@@ -2155,6 +2464,78 @@ private fun SubscriptionCard(
                         fontSize = 12.sp,
                     )
                 }
+            }
+
+            if (showSettings) {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Pg.line))
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Интервал автопроверки",
+                    color = Pg.muted,
+                    fontFamily = Inter,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(1L to "1ч", 3L to "3ч", 6L to "6ч", 12L to "12ч", 24L to "24ч", 168L to "7д")
+                        .forEach { (hours, label) ->
+                            val selected = sub.updateIntervalHours == hours
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (selected) Pg.accentSoft else Pg.panel2)
+                                    .border(
+                                        1.dp,
+                                        if (selected) Pg.accentLine else Color.Transparent,
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .clickable { onUpdateInterval(hours) }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Pg.accent2 else Pg.muted,
+                                    fontFamily = Inter,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
+                }
+                Spacer(Modifier.height(12.dp))
+                SettingSwitch(
+                    title = "Обновлять при открытии",
+                    subtitle = "Проверять подписку при каждом запуске приложения, если срок подошёл",
+                    checked = sub.updateOnOpen,
+                    onChange = onUpdateOnOpen,
+                )
+                Spacer(Modifier.height(12.dp))
+                SettingSwitch(
+                    title = "Подключаться при открытии",
+                    subtitle = "Поднимать VPN, если активный сервер принадлежит этой подписке",
+                    checked = sub.connectOnOpen,
+                    onChange = onConnectOnOpen,
+                )
+                Spacer(Modifier.height(12.dp))
+                SettingSwitch(
+                    title = "Уведомлять об обновлении",
+                    subtitle = "Показывать результат фонового обновления в шторке",
+                    checked = sub.notifyUpdates,
+                    onChange = onUpdateNotify,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Фоновые проверки выполняет система, поэтому на некоторых прошивках " +
+                        "они могут задерживаться. Интервал — от 1 часа.",
+                    color = Pg.faint,
+                    fontFamily = Inter,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                )
             }
         }
     }

@@ -7,6 +7,7 @@ import android.net.VpnService
 import android.util.Log
 import app.protogrid.client.data.AndroidSettings
 import app.protogrid.client.data.ProfileStore
+import app.protogrid.client.data.SubscriptionScheduler
 import app.protogrid.client.vpn.ProtoGridVpnService
 
 /**
@@ -18,6 +19,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in BOOT_ACTIONS) return
         Log.i(TAG, "onReceive: ${intent.action}")
+        runCatching { SubscriptionScheduler.sync(context) }
+            .onFailure { Log.w(TAG, "subscription scheduling failed", it) }
         if (!AndroidSettings(context).autoStart) {
             Log.i(TAG, "autostart skipped: disabled")
             return
@@ -40,6 +43,9 @@ class BootReceiver : BroadcastReceiver() {
         const val TAG = "ProtoGridBoot"
         val BOOT_ACTIONS = setOf(
             Intent.ACTION_BOOT_COMPLETED,
+            // An APK update stops the old process. Both v2rayNG and Happ
+            // restore the tunnel from this broadcast when autostart is on.
+            Intent.ACTION_MY_PACKAGE_REPLACED,
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON",
         )

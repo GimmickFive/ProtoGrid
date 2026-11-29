@@ -99,13 +99,16 @@ pub fn build_config_with_capabilities(
     let mut endpoints = Vec::new();
     let ids: Vec<String> = valid.iter().map(|s| s.id.clone()).collect();
     if settings.auto_select {
+        // sing-box has only urltest: random/round-robin strategies are an
+        // Xray-only concept, while the probe interval and tolerance apply to
+        // both cores.
         outbounds.push(json!({
             "type": "urltest",
             "tag": "proxy",
             "outbounds": ids,
             "url": settings.test_url,
-            "interval": "3m",
-            "tolerance": 50,
+            "interval": format!("{}s", settings.auto_select_interval_secs.max(30)),
+            "tolerance": settings.auto_select_tolerance_ms,
         }));
     } else {
         outbounds.push(json!({
