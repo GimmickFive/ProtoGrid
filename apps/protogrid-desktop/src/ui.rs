@@ -1335,7 +1335,27 @@ fn leading_country_code(name: &str) -> Option<String> {
     crate::flags::index(&code).is_some().then_some(code)
 }
 
+/// Reads the exit country from names that spell the route out, for example
+/// `RU→DE` or `🇷🇺 → 🇩🇪`. The entry endpoint often lives in a different
+/// country from the exit node, so the arrow suffix wins over geolocation of
+/// the address.
+fn exit_country_from_name(name: &str) -> Option<String> {
+    const ARROWS: &[&str] = &["→", "⟶", "➜", "⇒", "»", "->", "=>"];
+    let (index, width) = ARROWS
+        .iter()
+        .filter_map(|arrow| name.rfind(arrow).map(|index| (index, arrow.len())))
+        .max_by_key(|(index, _)| *index)?;
+    let suffix = name[index + width..].trim();
+    if suffix.is_empty() {
+        return None;
+    }
+    country_code(suffix)
+}
+
 fn server_country(server: &Server) -> Option<String> {
+    if let Some(code) = exit_country_from_name(&server.name) {
+        return Some(code);
+    }
     let stored = server.country.trim();
     if stored.len() == 2 && stored.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return Some(stored.to_ascii_uppercase());
@@ -10663,7 +10683,7 @@ pub fn show(ui: &mut Ui, view: &mut View, snapshot: &Snapshot, engine: &Engine) 
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_core_path, validate_dns, validate_test_url};
+    use super::{exit_country_from_name, validate_core_path, validate_dns, validate_test_url};
 
     #[test]
     fn dns_accepts_urls_and_bare_addresses() {
@@ -10688,5 +10708,25 @@ mod tests {
     fn core_path_may_be_empty_but_must_exist() {
         assert_eq!(validate_core_path("  ").unwrap(), "");
         assert!(validate_core_path("/definitely/missing/protogrid-core").is_err());
+    }
+
+    #[test]
+    fn country_badge_uses_exit_country_from_route_name() {
+        assert_eq!(exit_country_from_name("RU→DE").as_deref(), Some("DE"));
+        assert_eq!(exit_country_from_name("RU → US").as_deref(), Some("US"));
+        assert_eq!(exit_country_from_name("RU->NL").as_deref(), Some("NL"));
+        assert_eq!(
+            exit_country_from_name("🇷🇺 → 🇩🇪 Frankfurt").as_deref(),
+            Some("DE")
+        );
+        assert_eq!(
+            exit_country_from_name("RU → Germany").as_deref(),
+            Some("DE")
+        );
+        assert_eq!(
+            exit_country_from_name("RU → New York").as_deref(),
+            Some("US")
+        );
+        assert_eq!(exit_country_from_name("Frankfurt"), None);
     }
 }
