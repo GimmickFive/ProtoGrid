@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.6.1",
+      "softwareVersion": "0.7.0",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,13 +157,14 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.6.1</p>
-            <h3>Патч: подписки с HWID снова загружаются</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.7.0</p>
+            <h3>Релиз: проверка TUN и моментальные настройки</h3>
             <p>
-              Панели вроде Remnawave отвечали 404 на валидную ссылку, если клиент
-              не присылал идентификатор устройства. Теперь ProtoGrid отправляет
-              стабильный <code>x-hwid</code> на десктопе и Android, а при
-              исчерпанном лимите устройств показывает понятную ошибку вместо 404.
+              Если TUN сохранён, но прав администратора нет, ProtoGrid
+              предупредит и предложит перезапуск либо временно отключит TUN
+              вместе с правилами по процессам. Настройки применяются сразу, а
+              текстовые поля проверяются при потере фокуса. Android больше не
+              теряет состояние «Всегда включённого VPN».
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

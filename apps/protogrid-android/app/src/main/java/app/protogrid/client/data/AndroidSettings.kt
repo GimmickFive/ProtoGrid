@@ -189,6 +189,47 @@ class AndroidSettings(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_START, value).apply()
         }
 
+    /**
+     * Last known "Always-on VPN" state.
+     *
+     * Android 12+ hides the always-on package from normal apps, so the only
+     * exact source is `VpnService.isAlwaysOn()` while our service is running.
+     * Outside the service we show this persisted value and mark it as the last
+     * check instead of pretending the answer is fresh.
+     */
+    var alwaysOnLastKnown: Boolean?
+        get() = if (prefs.contains(KEY_ALWAYS_ON_KNOWN)) {
+            prefs.getBoolean(KEY_ALWAYS_ON_KNOWN, false)
+        } else {
+            null
+        }
+        private set(value) {
+            val editor = prefs.edit()
+            if (value == null) {
+                editor.remove(KEY_ALWAYS_ON_KNOWN)
+            } else {
+                editor.putBoolean(KEY_ALWAYS_ON_KNOWN, value)
+            }
+            editor.apply()
+        }
+
+    var alwaysOnCheckedAt: Long?
+        get() = prefs.getLong(KEY_ALWAYS_ON_CHECKED_AT, 0L).takeIf { it > 0 }
+        private set(value) {
+            val editor = prefs.edit()
+            if (value == null) {
+                editor.remove(KEY_ALWAYS_ON_CHECKED_AT)
+            } else {
+                editor.putLong(KEY_ALWAYS_ON_CHECKED_AT, value)
+            }
+            editor.apply()
+        }
+
+    fun recordAlwaysOnState(enabled: Boolean, atSeconds: Long = System.currentTimeMillis() / 1000) {
+        alwaysOnLastKnown = enabled
+        alwaysOnCheckedAt = atSeconds
+    }
+
     val rulesetDir: File
         get() = File(appContext.filesDir, "rulesets")
 
@@ -223,6 +264,8 @@ class AndroidSettings(context: Context) {
         const val KEY_SILENT_NOTIFICATION = "silent_notification"
         const val KEY_NOTIFICATION_SPEED = "notification_speed"
         const val KEY_AUTO_START = "auto_start"
+        const val KEY_ALWAYS_ON_KNOWN = "always_on_known"
+        const val KEY_ALWAYS_ON_CHECKED_AT = "always_on_checked_at"
         const val KEY_AUTO_SELECT = "auto_select"
         const val KEY_AUTO_SELECT_INTERVAL = "auto_select_interval"
         const val KEY_AUTO_SELECT_TOLERANCE = "auto_select_tolerance"
