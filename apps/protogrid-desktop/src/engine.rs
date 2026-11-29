@@ -1436,6 +1436,38 @@ impl Engine {
         }
     }
 
+    /// Applies a downloaded update and restarts the application.
+    ///
+    /// The installer itself runs in a detached helper after this process exits:
+    /// Windows keeps the running `.exe` locked, and the tunnel must be stopped
+    /// before the core binaries are replaced. `on_exit` performs the graceful
+    /// shutdown as usual.
+    pub fn install_update(&self) {
+        let path = self.lock().update.downloaded.clone();
+        let Some(path) = path else {
+            push_toast(
+                &self.inner,
+                &self.ctx,
+                "Сначала скачайте обновление",
+                ToastKind::Warn,
+            );
+            return;
+        };
+        match updates::install_downloaded(&path, is_portable()) {
+            Ok(()) => {
+                push_log(
+                    &self.inner,
+                    &self.ctx,
+                    "app",
+                    Some("info"),
+                    "Обновление передано установщику; перезапуск…".to_string(),
+                );
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(error) => push_toast(&self.inner, &self.ctx, error, ToastKind::Error),
+        }
+    }
+
     pub fn connect(&self) {
         self.connect_mode(false);
     }
@@ -1851,8 +1883,9 @@ impl Engine {
         self.set_busy("sub-add", true);
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
+        let hwid = self.lock().config.device_id.clone();
         self.spawn(async move {
-            match subscription::fetch_subscription(&url).await {
+            match subscription::fetch_subscription_with_hwid(&url, Some(&hwid)).await {
                 Ok(fetched) => {
                     let id = uuid::Uuid::new_v4().to_string();
                     let count = fetched.servers.len();
@@ -2939,7 +2972,7 @@ async fn check_updates_task(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context, noti
     let available = match app {
         Ok(releases) => updates::pick_app_release(&releases).and_then(|release| {
             let version = updates::version_of(&release.tag);
-            if !updates::is_newer(&version, env!("CARGO_PKG_VERSION")) {
+            if !updates::is_newer_app(&version, env!("CARGO_PKG_VERSION")) {
                 return None;
             }
             let portable = is_portable();
@@ -3142,7 +3175,7 @@ async fn refresh_subscription_inner(
     ctx: &egui::Context,
     id: &str,
 ) -> Result<(), String> {
-    let (url, name) = {
+    let (url, name, hwid) = {
         let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         let sub = guard
             .config
@@ -3150,9 +3183,13 @@ async fn refresh_subscription_inner(
             .iter()
             .find(|sub| sub.id == id)
             .ok_or_else(|| "подписка не найдена".to_string())?;
-        (sub.url.clone(), sub.name.clone())
+        (
+            sub.url.clone(),
+            sub.name.clone(),
+            guard.config.device_id.clone(),
+        )
     };
-    let fetched = match subscription::fetch_subscription(&url).await {
+    let fetched = match subscription::fetch_subscription_with_hwid(&url, Some(&hwid)).await {
         Ok(fetched) => fetched,
         Err(error) => {
             {

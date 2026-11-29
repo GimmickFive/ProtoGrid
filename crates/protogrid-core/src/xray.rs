@@ -3,12 +3,14 @@ use std::net::IpAddr;
 use serde_json::{json, Map, Value};
 
 use crate::model::{
-    CoreKind, Protocol, RoutingRule, RuleAction, RuleKind, Security, Server, Settings, Transport,
+    AutoSelectStrategy, CoreKind, Protocol, RoutingRule, RuleAction, RuleKind, Security, Server,
+    Settings, Transport,
 };
 use crate::util::split_list;
 
-/// Build an Xray-core configuration. Only the active server is used as the
-/// proxy outbound; Xray has no equivalent of a sing-box selector.
+/// Build an Xray-core configuration. With `auto_select` every supported server
+/// becomes an outbound behind a balancer; otherwise only the active server is
+/// used.
 pub fn build_config(
     servers: &[Server],
     active_id: &str,
@@ -189,16 +191,34 @@ pub fn build_config(
         },
     });
     if settings.auto_select {
-        config["observatory"] = json!({
-            "subjectSelector": ["srv-"],
-            "probeURL": settings.test_url,
-            "probeInterval": "1m",
-            "enableConcurrency": true,
-        });
+        let interval = format!("{}s", settings.auto_select_interval_secs.max(30));
+        match settings.auto_select_strategy {
+            AutoSelectStrategy::LeastPing => {
+                config["observatory"] = json!({
+                    "subjectSelector": ["srv-"],
+                    "probeURL": settings.test_url,
+                    "probeInterval": interval,
+                    "enableConcurrency": true,
+                });
+            }
+            AutoSelectStrategy::LeastLoad => {
+                config["burstObservatory"] = json!({
+                    "subjectSelector": ["srv-"],
+                    "pingConfig": {
+                        "destination": settings.test_url,
+                        "interval": interval,
+                        "timeout": "5s",
+                        "sampling": 2,
+                        "httpMethod": "HEAD",
+                    },
+                });
+            }
+            AutoSelectStrategy::Random | AutoSelectStrategy::RoundRobin => {}
+        }
         config["routing"]["balancers"] = json!([{
             "tag": "proxy",
             "selector": ["srv-"],
-            "strategy": {"type": "leastLoad"},
+            "strategy": {"type": settings.auto_select_strategy.xray_type()},
             "fallbackTag": "direct",
         }]);
     }
@@ -920,10 +940,15 @@ mod tests {
             ..Default::default()
         };
         let config = build_config(&[sample_server(), second], "srv-1", &settings, &[]).unwrap();
-        assert!(config.get("observatory").is_some());
+        assert!(config.get("burstObservatory").is_some());
+        assert!(config.get("observatory").is_none());
         assert_eq!(
             config["routing"]["balancers"][0]["strategy"]["type"],
             "leastLoad"
+        );
+        assert_eq!(
+            config["burstObservatory"]["pingConfig"]["destination"],
+            settings.test_url
         );
         assert!(config["outbounds"]
             .as_array()
@@ -935,6 +960,53 @@ mod tests {
             .unwrap()
             .iter()
             .any(|rule| rule["balancerTag"] == "proxy"));
+    }
+
+    #[test]
+    fn auto_select_strategy_controls_observatory() {
+        let mut second = sample_server();
+        second.id = "srv-2".into();
+        second.address = "second.example.com".into();
+
+        let least_ping = Settings {
+            auto_select: true,
+            auto_select_strategy: AutoSelectStrategy::LeastPing,
+            auto_select_interval_secs: 45,
+            ..Default::default()
+        };
+        let config = build_config(
+            &[sample_server(), second.clone()],
+            "srv-1",
+            &least_ping,
+            &[],
+        )
+        .unwrap();
+        assert!(config.get("observatory").is_some());
+        assert!(config.get("burstObservatory").is_none());
+        assert_eq!(config["observatory"]["probeInterval"], "45s");
+        assert_eq!(
+            config["routing"]["balancers"][0]["strategy"]["type"],
+            "leastPing"
+        );
+
+        for (strategy, expected) in [
+            (AutoSelectStrategy::Random, "random"),
+            (AutoSelectStrategy::RoundRobin, "roundRobin"),
+        ] {
+            let settings = Settings {
+                auto_select: true,
+                auto_select_strategy: strategy,
+                ..Default::default()
+            };
+            let config =
+                build_config(&[sample_server(), second.clone()], "srv-1", &settings, &[]).unwrap();
+            assert!(config.get("observatory").is_none());
+            assert!(config.get("burstObservatory").is_none());
+            assert_eq!(
+                config["routing"]["balancers"][0]["strategy"]["type"],
+                expected
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! explicit click. Cores (sing-box and Xray) are checked the same way; the
 //! ProtoGrid core ships with the application and is updated with it.
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -113,6 +114,70 @@ pub fn version_key(version: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Full Semantic Versioning comparison, including the prerelease suffix.
+///
+/// App releases use this so `0.7.0` is offered to a tester on `0.7.0-beta.2`.
+/// Core versions keep [`is_newer`]: a vendor build such as
+/// `1.14.4-protogrid.3` must not be replaced by upstream `1.14.4`.
+pub fn compare_versions(left: &str, right: &str) -> Ordering {
+    let left = version_of(left);
+    let right = version_of(right);
+    let left = left.split('+').next().unwrap_or(left.as_str());
+    let right = right.split('+').next().unwrap_or(right.as_str());
+
+    let (left_core, left_pre) = match left.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (left, None),
+    };
+    let (right_core, right_pre) = match right.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (right, None),
+    };
+
+    let ordering = version_key(left_core).cmp(&version_key(right_core));
+    if ordering != Ordering::Equal {
+        return ordering;
+    }
+
+    match (left_pre, right_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(left), Some(right)) => compare_prerelease(left, right),
+    }
+}
+
+fn compare_prerelease(left: &str, right: &str) -> Ordering {
+    let mut left = left.split('.');
+    let mut right = right.split('.');
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left), Some(right)) => {
+                let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
+                    (Ok(left), Ok(right)) => left.cmp(&right),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => left.cmp(right),
+                };
+                if ordering != Ordering::Equal {
+                    return ordering;
+                }
+            }
+        }
+    }
+}
+
+/// App-only comparison: prereleases sort below the matching stable release.
+pub fn is_newer_app(latest: &str, current: &str) -> bool {
+    compare_versions(latest, current) == Ordering::Greater
+}
+
+/// Core-only comparison. Prerelease suffixes are ignored on purpose: the
+/// ProtoGrid fork reports `1.14.4-protogrid.N`, and upstream `1.14.4` must
+/// not look like an upgrade.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     let a = version_key(latest);
     let b = version_key(current);
@@ -256,7 +321,7 @@ pub fn pick_app_release(releases: &[Release]) -> Option<&Release> {
         .collect();
     desktop
         .into_iter()
-        .max_by(|left, right| version_key(&left.tag).cmp(&version_key(&right.tag)))
+        .max_by(|left, right| compare_versions(&left.tag, &right.tag))
 }
 
 /// The Android APK may live in a `v*` release together with the desktop
@@ -276,7 +341,7 @@ pub fn pick_android_release(releases: &[Release]) -> Option<&Release> {
         .collect();
     android
         .into_iter()
-        .max_by(|left, right| version_key(&left.tag).cmp(&version_key(&right.tag)))
+        .max_by(|left, right| compare_versions(&left.tag, &right.tag))
 }
 
 pub fn pick_core_release(releases: &[Release]) -> Option<&Release> {
@@ -406,6 +471,112 @@ pub async fn download(
     Ok(target)
 }
 
+/// Hand a downloaded update to a tiny detached helper and return immediately.
+///
+/// The helper waits for this process to exit (so the core releases the TUN
+/// adapter and Windows unlocks `ProtoGrid.exe`), installs the update, and
+/// starts ProtoGrid again. The UI closes the window right after this call; the
+/// normal `on_exit` path still stops the tunnel.
+pub fn install_downloaded(path: &Path, portable: bool) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("скачанный файл обновления не найден".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let _ = portable;
+        if name.ends_with(".zip") {
+            spawn_portable_installer(path)
+        } else if name.ends_with(".exe") {
+            spawn_setup_installer(path)
+        } else {
+            Err("этот файл нельзя установить автоматически".into())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = portable;
+        Err("автоматическая установка сейчас поддерживается только в Windows".into())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_setup_installer(installer: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("не удалось определить путь ProtoGrid: {error}"))?;
+    let script = std::env::temp_dir().join(format!("protogrid-update-{}.ps1", std::process::id()));
+    let quote = |value: &str| value.replace('\'', "''");
+    let body = format!(
+        "$ErrorActionPreference = 'Stop'\r\n\
+         Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue\r\n\
+         Start-Sleep -Seconds 1\r\n\
+         Start-Process -FilePath '{installer}' -ArgumentList '/S' -Wait\r\n\
+         Start-Process -FilePath '{exe}'\r\n\
+         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force\r\n",
+        pid = std::process::id(),
+        installer = quote(&installer.display().to_string()),
+        exe = quote(&exe.display().to_string()),
+    );
+    std::fs::write(&script, body)
+        .map_err(|error| format!("не удалось создать сценарий обновления: {error}"))?;
+    spawn_hidden_powershell(&script)
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_hidden_powershell(script: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(script)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("не удалось запустить установщик: {error}"))
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_portable_installer(archive: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("не удалось определить путь ProtoGrid: {error}"))?;
+    let target = exe
+        .parent()
+        .ok_or_else(|| "не удалось определить папку ProtoGrid".to_string())?;
+    let script = std::env::temp_dir().join(format!("protogrid-update-{}.ps1", std::process::id()));
+    let quote = |value: &str| value.replace('\'', "''");
+    let body = format!(
+        "$ErrorActionPreference = 'Stop'\r\n\
+         Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue\r\n\
+         Start-Sleep -Seconds 1\r\n\
+         $tmp = Join-Path $env:TEMP ('protogrid-unpack-' + [guid]::NewGuid().ToString('N'))\r\n\
+         Expand-Archive -LiteralPath '{archive}' -DestinationPath $tmp -Force\r\n\
+         $root = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1\r\n\
+         $src = if ($null -ne $root) {{ $root.FullName }} else {{ $tmp }}\r\n\
+         Copy-Item -Path (Join-Path $src '*') -Destination '{target}' -Recurse -Force\r\n\
+         Remove-Item -LiteralPath $tmp -Recurse -Force\r\n\
+         Start-Process -FilePath '{exe}'\r\n\
+         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force\r\n",
+        pid = std::process::id(),
+        archive = quote(&archive.display().to_string()),
+        target = quote(&target.display().to_string()),
+        exe = quote(&exe.display().to_string()),
+    );
+    std::fs::write(&script, body)
+        .map_err(|error| format!("не удалось создать сценарий обновления: {error}"))?;
+    spawn_hidden_powershell(&script)
+}
+
 /// Open a release page or any other HTTPS link in the system browser.
 pub fn open_url(url: &str) -> Result<(), String> {
     if url.trim().is_empty() {
@@ -482,6 +653,26 @@ mod tests {
         assert!(!is_newer("0.1.9", "0.2.0"));
         assert!(!is_newer("1.14.4", "1.14.4-protogrid.3"));
         assert!(is_newer("1.15.0", "1.14.4-protogrid.3"));
+    }
+
+    #[test]
+    fn orders_app_prereleases_before_stable() {
+        assert!(is_newer_app("0.7.0", "0.7.0-beta.2"));
+        assert!(is_newer_app("0.7.0-beta.2", "0.7.0-beta.1"));
+        assert!(is_newer_app("0.7.0-beta.10", "0.7.0-beta.2"));
+        assert!(is_newer_app("0.7.0-rc.1", "0.7.0-beta.9"));
+        assert!(is_newer_app("0.7.0", "0.7.0-rc.1"));
+        assert!(!is_newer_app("0.7.0-beta.1", "0.7.0"));
+        assert!(!is_newer_app("0.7.0", "0.7.0"));
+        assert!(!is_newer_app("0.7.0", "0.7.1"));
+    }
+
+    #[test]
+    fn picks_stable_app_release_over_its_prerelease() {
+        let mut beta = release("v0.7.0-beta.2", &[]);
+        beta.prerelease = true;
+        let releases = vec![release("v0.7.0", &[]), beta];
+        assert_eq!(pick_app_release(&releases).unwrap().tag, "v0.7.0");
     }
 
     #[test]
