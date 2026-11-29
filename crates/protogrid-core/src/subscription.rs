@@ -83,8 +83,25 @@ pub fn display_url(raw: &str) -> String {
     url.to_string()
 }
 
-/// Download a subscription without going through the proxy (to avoid loops).
+/// A stable 32-hex device id in the format Remnawave-compatible panels expect
+/// in the `x-hwid` header. It must survive restarts: the provider counts unique
+/// ids as devices and refuses the subscription once its limit is reached.
+pub fn new_hwid() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Panels with HWID enforcement answer `404` for a valid subscription when the
+/// request has no `x-hwid` header, so every download presents the same device
+/// id. `None` keeps the old behavior for callers without a stored id.
 pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription, String> {
+    fetch_subscription_with_hwid(url, None).await
+}
+
+/// Download a subscription without going through the proxy (to avoid loops).
+pub async fn fetch_subscription_with_hwid(
+    url: &str,
+    hwid: Option<&str>,
+) -> Result<FetchedSubscription, String> {
     let url = validate_subscription_url(url)?;
 
     let client = reqwest::Client::builder()
@@ -101,9 +118,13 @@ pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription, String
         .build()
         .map_err(|e| format!("не удалось создать HTTP-клиент: {e}"))?;
 
-    let response = client
-        .get(url)
-        .header("Accept", "*/*")
+    let mut request = client.get(url).header("Accept", "*/*");
+    if let Some(hwid) = hwid.map(str::trim).filter(|value| !value.is_empty()) {
+        request = request
+            .header("x-hwid", hwid)
+            .header("x-device-os", std::env::consts::OS);
+    }
+    let response = request
         .send()
         .await
         // `without_url` keeps the subscription token out of the message that
@@ -111,6 +132,19 @@ pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription, String
         .map_err(|e| format!("не удалось загрузить подписку: {}", e.without_url()))?;
 
     if !response.status().is_success() {
+        // Remnawave-style panels answer 404 when the account has no free HWID
+        // slots; without this check the user only sees a bare "404".
+        let hwid_limit = response
+            .headers()
+            .get("x-hwid-max-devices-reached")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        if hwid_limit {
+            return Err(
+                "лимит устройств подписки исчерпан: удалите старое устройство в кабинете провайдера"
+                    .into(),
+            );
+        }
         return Err(format!("сервер подписки ответил {}", response.status()));
     }
 
@@ -203,5 +237,14 @@ proxies:
         assert!(validate_subscription_url("http://example.com/sub?token=x").is_err());
         assert!(validate_subscription_url("ftp://example.com/sub").is_err());
         assert!(validate_subscription_url("https://").is_err());
+    }
+
+    #[test]
+    fn hwid_is_a_stable_looking_hex_id() {
+        let first = new_hwid();
+        let second = new_hwid();
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 }

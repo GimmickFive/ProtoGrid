@@ -123,6 +123,65 @@ impl CoreKind {
     }
 }
 
+/// How an automatic outbound picks the server.
+///
+/// Xray implements all four strategies natively. sing-box has only `urltest`
+/// (latency based), so `random` and `round_robin` fall back to `urltest`
+/// there; the setting still controls the probe interval and tolerance.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSelectStrategy {
+    LeastPing,
+    #[default]
+    LeastLoad,
+    Random,
+    RoundRobin,
+}
+
+impl AutoSelectStrategy {
+    pub const ALL: [AutoSelectStrategy; 4] = [
+        AutoSelectStrategy::LeastPing,
+        AutoSelectStrategy::LeastLoad,
+        AutoSelectStrategy::Random,
+        AutoSelectStrategy::RoundRobin,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            AutoSelectStrategy::LeastPing => "least_ping",
+            AutoSelectStrategy::LeastLoad => "least_load",
+            AutoSelectStrategy::Random => "random",
+            AutoSelectStrategy::RoundRobin => "round_robin",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoSelectStrategy::LeastPing => "Минимальный пинг",
+            AutoSelectStrategy::LeastLoad => "Минимальная нагрузка",
+            AutoSelectStrategy::Random => "Случайный узел",
+            AutoSelectStrategy::RoundRobin => "По кругу",
+        }
+    }
+
+    pub fn xray_type(self) -> &'static str {
+        match self {
+            AutoSelectStrategy::LeastPing => "leastPing",
+            AutoSelectStrategy::LeastLoad => "leastLoad",
+            AutoSelectStrategy::Random => "random",
+            AutoSelectStrategy::RoundRobin => "roundRobin",
+        }
+    }
+
+    pub fn needs_observatory(self) -> bool {
+        self == AutoSelectStrategy::LeastPing
+    }
+
+    pub fn needs_burst_observatory(self) -> bool {
+        self == AutoSelectStrategy::LeastLoad
+    }
+}
+
 /// Optional features exposed by a specific core build.
 ///
 /// Stock sing-box does not implement XHTTP; ProtoGrid-core does. Keeping this
@@ -637,6 +696,12 @@ pub struct Settings {
     pub auto_connect: bool,
     pub auto_update_subscriptions: bool,
     pub auto_select: bool,
+    /// Xray balancer strategy; sing-box always uses urltest.
+    pub auto_select_strategy: AutoSelectStrategy,
+    /// How often the balancer probes servers, in seconds.
+    pub auto_select_interval_secs: u64,
+    /// sing-box urltest tolerance in milliseconds. Xray ignores it.
+    pub auto_select_tolerance_ms: u32,
     /// Switch to the next saved server when the current one stops passing
     /// traffic. Deliberately not part of `network_eq`: toggling it must not
     /// restart the running core.
@@ -681,6 +746,9 @@ impl Default for Settings {
             auto_connect: false,
             auto_update_subscriptions: true,
             auto_select: false,
+            auto_select_strategy: AutoSelectStrategy::default(),
+            auto_select_interval_secs: 180,
+            auto_select_tolerance_ms: 50,
             auto_failover: true,
             fake_dns: false,
             block_quic: true,
@@ -750,6 +818,8 @@ impl Settings {
         } else {
             self.log_level = level;
         }
+        self.auto_select_interval_secs = self.auto_select_interval_secs.clamp(30, 3600);
+        self.auto_select_tolerance_ms = self.auto_select_tolerance_ms.clamp(0, 2_000);
         self.singbox_path = self.singbox_path.trim().to_string();
         self.xray_path = self.xray_path.trim().to_string();
         self.protogrid_path = self.protogrid_path.trim().to_string();
@@ -776,6 +846,9 @@ impl Settings {
             && self.protogrid_lite_path == other.protogrid_lite_path
             && self.final_action == other.final_action
             && self.auto_select == other.auto_select
+            && self.auto_select_strategy == other.auto_select_strategy
+            && self.auto_select_interval_secs == other.auto_select_interval_secs
+            && self.auto_select_tolerance_ms == other.auto_select_tolerance_ms
             && self.fake_dns == other.fake_dns
             && self.block_quic == other.block_quic
     }
@@ -810,6 +883,9 @@ impl CustomProfile {
 #[serde(default)]
 pub struct AppConfig {
     pub version: u32,
+    /// Stable per-install id sent as `x-hwid` to HWID-enforcing subscription
+    /// panels. Never exported with the settings backup.
+    pub device_id: String,
     pub servers: Vec<Server>,
     pub subscriptions: Vec<Subscription>,
     pub rules: Vec<RoutingRule>,
@@ -876,6 +952,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             version: 1,
+            device_id: crate::subscription::new_hwid(),
             servers: Vec::new(),
             subscriptions: Vec::new(),
             rules: default_rules(),
@@ -890,6 +967,13 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn normalize(&mut self) {
         self.version = 1;
+        // Old configs have no device id: create one once and keep it, so the
+        // provider sees a single device instead of a new slot on every update.
+        if self.device_id.len() != 32
+            || !self.device_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            self.device_id = crate::subscription::new_hwid();
+        }
         self.settings.sanitize();
         for server in &mut self.servers {
             if server.id.trim().is_empty() {
@@ -1507,6 +1591,27 @@ mod tests {
     }
 
     #[test]
+    fn auto_select_settings_default_and_clamp() {
+        let parsed: Settings = serde_json::from_str(r#"{"auto_select":true}"#).unwrap();
+        assert_eq!(parsed.auto_select_strategy, AutoSelectStrategy::LeastLoad);
+        assert_eq!(parsed.auto_select_interval_secs, 180);
+        assert_eq!(parsed.auto_select_tolerance_ms, 50);
+
+        let mut settings = Settings {
+            auto_select_interval_secs: 1,
+            auto_select_tolerance_ms: 99_999,
+            ..Default::default()
+        };
+        settings.sanitize();
+        assert_eq!(settings.auto_select_interval_secs, 30);
+        assert_eq!(settings.auto_select_tolerance_ms, 2_000);
+
+        let mut changed = settings.clone();
+        changed.auto_select_strategy = AutoSelectStrategy::LeastPing;
+        assert!(!settings.network_eq(&changed));
+    }
+
+    #[test]
     fn custom_profile_survives_serialization() {
         let mut config = AppConfig::default();
         let mut profile = CustomProfile::new("Работа");
@@ -1631,6 +1736,30 @@ mod tests {
         assert_eq!(restored.settings.clash_api_secret, "runtime-secret");
         assert_eq!(restored.servers.len(), 1);
         assert_eq!(restored.servers[0].uuid, "credential-uuid");
+    }
+
+    #[test]
+    fn device_id_survives_normalize_and_roundtrip() {
+        let mut config = AppConfig::default();
+        let id = config.device_id.clone();
+        assert_eq!(id.len(), 32);
+        config.normalize();
+        assert_eq!(config.device_id, id);
+
+        let json = serde_json::to_string(&config).unwrap();
+        let mut restored: AppConfig = serde_json::from_str(&json).unwrap();
+        restored.normalize();
+        assert_eq!(restored.device_id, id);
+
+        // Old profiles have no field at all: one is generated and then kept.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("device_id");
+        let mut legacy: AppConfig = serde_json::from_value(value).unwrap();
+        legacy.normalize();
+        let generated = legacy.device_id.clone();
+        assert_eq!(generated.len(), 32);
+        legacy.normalize();
+        assert_eq!(legacy.device_id, generated);
     }
 
     #[test]

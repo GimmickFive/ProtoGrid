@@ -36,12 +36,16 @@ object CoreBridge {
     /**
      * Downloads a subscription URL through ProtoGrid-core.
      *
+     * `hwid` is the stable per-install device id: panels with HWID enforcement
+     * (Remnawave and friends) answer `404` without it. Pass the same value on
+     * every refresh so the provider does not count a new device each time.
+     *
      * Returns `{ "servers": [...], "errors": [...], "userinfo": {...} | null,
      * "display_url": "..." }` or `{ "error": "..." }`. Blocks for up to 30 s,
      * so call it from a background dispatcher.
      */
     @JvmStatic
-    external fun fetchSubscription(url: String): String
+    external fun fetchSubscription(url: String, hwid: String): String
 
     /**
      * Returns the effective rules of the selected preset as a JSON array.

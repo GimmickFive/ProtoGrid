@@ -47,6 +47,11 @@ struct RoutingInput {
     final_action: String,
     rules: Vec<RoutingRule>,
     rule_set_dir: String,
+    /// Android uses the sing-box-like ProtoGrid-core, so the strategy is
+    /// always urltest; interval and tolerance are still user-tunable.
+    auto_select: bool,
+    auto_select_interval_secs: Option<u64>,
+    auto_select_tolerance_ms: Option<u32>,
 }
 
 fn capabilities() -> CoreCapabilities {
@@ -192,12 +197,20 @@ fn build_config_json(
         .into_iter()
         .filter(|rule| rule.kind != RuleKind::ProcessName)
         .collect();
-    let settings = Settings {
+    let mut settings = Settings {
         final_action,
         routing_preset: Some(preset),
         clash_api_secret: clash_api_secret.to_string(),
         ..android_settings()
     };
+    settings.auto_select = routing.auto_select;
+    if let Some(interval) = routing.auto_select_interval_secs {
+        settings.auto_select_interval_secs = interval;
+    }
+    if let Some(tolerance) = routing.auto_select_tolerance_ms {
+        settings.auto_select_tolerance_ms = tolerance;
+    }
+    settings.sanitize();
     let rule_set_dir = if routing.rule_set_dir.trim().is_empty() {
         None
     } else {
@@ -269,12 +282,16 @@ fn prepare_rule_sets_json(
     .to_string())
 }
 
-fn fetch_subscription_json(url: &str) -> Result<String, String> {
+fn fetch_subscription_json(url: &str, hwid: &str) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("tokio: {error}"))?;
-    let fetched = runtime.block_on(protogrid_core::subscription::fetch_subscription(url))?;
+    let hwid = hwid.trim();
+    let hwid = (!hwid.is_empty()).then_some(hwid);
+    let fetched = runtime.block_on(protogrid_core::subscription::fetch_subscription_with_hwid(
+        url, hwid,
+    ))?;
     Ok(json!({
         "servers": fetched.servers,
         "errors": fetched.errors,
@@ -321,18 +338,23 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_parseLinks<'loc
     new_string(&mut env, result)
 }
 
-/// Kotlin: `CoreBridge.fetchSubscription(url: String): String`
+/// Kotlin: `CoreBridge.fetchSubscription(url: String, hwid: String): String`
 #[no_mangle]
 pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_fetchSubscription<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     url: JString<'local>,
+    hwid: JString<'local>,
 ) -> jstring {
     let url: String = match env.get_string(&url) {
         Ok(value) => value.into(),
         Err(error) => return new_string(&mut env, error_json(format!("JNI: {error}"))),
     };
-    let result = catch_unwind(AssertUnwindSafe(|| fetch_subscription_json(&url)))
+    let hwid: String = match env.get_string(&hwid) {
+        Ok(value) => value.into(),
+        Err(_) => String::new(),
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| fetch_subscription_json(&url, &hwid)))
         .unwrap_or_else(|_| Err("внутренняя ошибка загрузки подписки".into()));
     new_string(
         &mut env,
@@ -466,6 +488,31 @@ mod tests {
         assert_eq!(tun["strict_route"], false);
         assert_eq!(config["route"]["auto_detect_interface"], true);
         assert_eq!(config["experimental"]["clash_api"]["secret"], "test-secret");
+    }
+
+    #[test]
+    fn android_auto_select_uses_configured_interval() {
+        let servers = sample_servers();
+        let active = serde_json::from_str::<Vec<Server>>(&servers).unwrap()[0]
+            .id
+            .clone();
+        let config = build_config_json(
+            &servers,
+            &active,
+            r#"{"preset":"global","auto_select":true,"auto_select_interval_secs":60,"auto_select_tolerance_ms":0}"#,
+            "test-secret",
+        )
+        .unwrap();
+        let config: Value = serde_json::from_str(&config).unwrap();
+        let proxy = config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|outbound| outbound["tag"] == "proxy")
+            .unwrap();
+        assert_eq!(proxy["type"], "urltest");
+        assert_eq!(proxy["interval"], "60s");
+        assert_eq!(proxy["tolerance"], 0);
     }
 
     #[test]
