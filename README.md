@@ -2,7 +2,7 @@
 
 **ProtoGrid** — нативный кроссплатформенный клиент для прокси на Rust. Интерфейс построен на **egui/eframe**: без WebView, HTML, JavaScript и Node.js. Приложение само генерирует конфигурации и запускает **sing-box** или **Xray-core**, а вы управляете серверами, подписками, маршрутизацией и режимом подключения из одного окна.
 
-**Статус:** публичная бета [v0.5.0-beta](https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.5.0-beta).
+**Статус:** публичная бета [v0.6.0-beta](https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.6.0-beta).
 
 **Сайт:** <https://gimmickfive.github.io/ProtoGrid/> · **Релизы:** <https://github.com/GimmickFive/ProtoGrid/releases>
 
@@ -22,7 +22,7 @@
 - **Импорт**: одно поле для ссылок, URL подписки, Clash YAML и профиля `.ovpn` — формат определяется автоматически. QR-код можно отсканировать камерой (Android) или распознать из изображения (Android и ПК); вставка из буфера и выбор файла `.ovpn` — отдельными кнопками.
 - **Подписки**: base64, списки ссылок, Clash/Clash.Meta YAML, трафик и срок из `subscription-userinfo`, автообновление раз в 12 часов. Ссылка подписки принимается только по HTTPS, чтобы токен не уходил открытым текстом.
 - **Настройки**: экспорт и импорт JSON с настройками, правилами и профилями маршрутизации. Серверы, UUID, пароли и токены подписок в файл не попадают.
-- **Три ядра, у ProtoGrid два варианта**: ProtoGrid-core (обычный — XHTTP/MASQUE/XDRIVE, и Lite — только VLESS/Reality по TCP с TUN и mixed), sing-box и Xray-core — у каждого свой бинарник и путь, автоопределение версии; стоковые ядра можно скачать с GitHub.
+- **Три ядра, у ядра ProtoGrid два варианта**: ProtoGrid-core (обычный — XHTTP/MASQUE/XDRIVE, и Lite — только VLESS/Reality по TCP с TUN и mixed), sing-box и Xray-core — у каждого свой бинарник и путь, автоопределение версии; стоковые ядра можно скачать с GitHub.
 - **Обновления**: проверка новых релизов ProtoGrid, sing-box и Xray-core на GitHub при запуске и по кнопке. Файл скачивается только после подтверждения, с проверкой размера и SHA-256; Android-клиент открывает страницу релиза, APK ставится вручную. ProtoGrid-core входит в сборку и обновляется вместе с приложением.
 - **OpenVPN**: через штатный endpoint sing-box 1.14+ (`with_openvpn`), только на sing-box-подобных ядрах; внешний бинарник `openvpn` не нужен.
 - **Подключение**: системный прокси (Windows / GNOME / KDE / macOS), TUN (sing-box), локальные HTTP/SOCKS-порты.
@@ -30,7 +30,7 @@
 - **Задержки**: прямой TCP-RTT (медиана из 3 проб, DNS и туннель не входят) и HTTP TTFB через узел (Clash API / локальный прокси) — две отдельные колонки, потому что это разные метрики.
 - **Журнал**: каналы `IN`/`TUN`/`PROXY`/`DIRECT`/`BLOCK`/`DNS`/`PROC`/`SYS`/`APP` с расшифровкой, фильтры по уровню, каналу и тексту, пауза, копирование и сохранение.
 - **Трей и автозапуск**: меню в трее, сворачивание окна, запуск при входе в систему.
-- **Один экземпляр**: повторный запуск не открывает вторую копию, а поднимает и фокусирует уже работающее окно, даже если оно свёрнуто или скрыто в трее (Windows, Linux, macOS).
+- **Один экземпляр и ссылки**: повторный запуск не открывает вторую копию, а поднимает и фокусирует уже работающее окно, даже если оно свёрнуто или скрыто в трее (Windows, Linux, macOS). Ссылки `protogrid://add?url=…` и `protogrid://import?url=…` передаются работающему окну и сразу открывают импорт подписки.
 - **Интерфейс**: единый нативный лейаут — тёмный сайдбар, верхняя панель действий, обзор с карточками и живыми графиками, таблица серверов, подписки, маршрутизация, графики трафика, журнал, настройки и раздел «Информация» с наглядным руководством по ядрам, протоколам и TUN. Тёмная и светлая темы, русский язык, поиск (`Ctrl K`), быстрые переходы (`Ctrl 1…8`), трей и автозапуск.
 
 ## Скриншоты
@@ -62,6 +62,7 @@
 | Windows 10/11 | да (реестр + WinINet) | да, sing-box + wintun.dll | да (HKCU Run) | да |
 | Linux (GNOME/KDE) | да (gsettings / kwriteconfig) | да, нужны root/CAP_NET_ADMIN | да (XDG autostart) | да при наличии StatusNotifier-хоста |
 | macOS | да (networksetup) | да, нужны права | да (LaunchAgent) | да |
+| Android 8.0+ | нет | да, `VpnService` + `gvisor` | да (always-on + BootReceiver) | нет, но есть виджет и плитка |
 
 В Android-клиенте системного прокси нет: трафик забирает `VpnService` + TUN (`gvisor`), настройки Wi-Fi proxy приложение не меняет.
 
@@ -118,11 +119,13 @@ cargo build --release -p protogrid-desktop --target x86_64-pc-windows-gnu
 
 Готовые Windows-пакеты собирает `scripts/package-windows.sh`: установщик NSIS и портативный zip. В обоих `protogrid-core.exe`, `protogrid-core-lite.exe`, `wintun.dll` и `reset-tun.bat` лежат рядом с `ProtoGrid.exe`, а не внутри него. `reset-tun.bat` удаляет зависшие Wintun-адаптеры, если TUN не запускается после аварийного завершения.
 
+На macOS `.app` и `.dmg` собирает `apps/protogrid-desktop/scripts/macos-bundle.sh`; workflow `.github/workflows/macos.yml` делает это по тегу `v*` для arm64 и x64 и публикует архивы как артефакты CI.
+
 Ядра форка собирает `scripts/build-fork.sh`: полный ProtoGrid-core (все протоколы и транспорты) и ProtoGrid-core Lite (`protogrid_lite`, только VLESS/Reality по TCP) под Linux, Windows и macOS.
 
 ### Android (APK)
 
-Android-клиент — отдельный MVP в `apps/protogrid-android`: обзор, серверы, маршрутизация по приложениям и трафику (включая GeoIP/GeoSite), мониторинг. Kotlin/Compose, `VpnService` и ProtoGrid-core (`libbox`); ссылки и конфиги разбирает общий `protogrid-core` через `crates/protogrid-mobile` (JNI). Релиз собирается под `arm64-v8a`, для эмулятора — `x86_64`.
+Android-клиент — отдельный MVP в `apps/protogrid-android` (Android 8.0+, `arm64-v8a`): подключение, серверы и подписки, импорт ссылок и QR-кодов, per-app VPN, маршрутизация по трафику (включая GeoIP/GeoSite), графики, «Всегда включённый VPN», автозапуск, виджет и плитка быстрых настроек. Kotlin/Compose, `VpnService` и ProtoGrid-core (`libbox`); ссылки и конфиги разбирает общий `protogrid-core` через `crates/protogrid-mobile` (JNI). Релиз собирается под `arm64-v8a`, для эмулятора — `x86_64`.
 
 В одном релизе выходят два APK с одним ядром внутри: обычный `ProtoGrid-<версия>-arm64-v8a.apk` и лёгкий `ProtoGrid-<версия>-lite-arm64-v8a.apk`. Lite-ядро понимает только VLESS/Reality по TCP, зато занимает меньше места; у него отдельный `applicationId` (`app.protogrid.client.lite`), поэтому оба варианта можно держать установленными рядом.
 
@@ -145,7 +148,7 @@ cd apps/protogrid-android
 ./gradlew :app:assembleStandardRelease :app:assembleLiteRelease
 ```
 
-APK прикрепляются к GitHub Release workflow `.github/workflows/android.yml` по тегу `android-v*` — обычный и Lite. Нужны JDK 17, Android SDK 37 (Build Tools 36.0.0) и платформа 24 (libbox собирается с `-androidapi 24`), NDK 28.0.13004108, Go 1.27 и `cargo-ndk`; подпись и секреты описаны в [apps/protogrid-android/README.md](apps/protogrid-android/README.md).
+APK прикрепляются к GitHub Release workflow `.github/workflows/android.yml` по тегу `v*` (вместе с десктопным релизом) или `android-v*` — обычный и Lite. Нужны JDK 17, Android SDK 37 (Build Tools 36.0.0) и платформа 24 (libbox собирается с `-androidapi 24`, `minSdk` приложения — 26), NDK 28.0.13004108, Go 1.27 и `cargo-ndk`; подпись и секреты описаны в [apps/protogrid-android/README.md](apps/protogrid-android/README.md).
 
 Ту же цепочку можно запустить одной командой: `ANDROID_HOME=/path/to/sdk ./scripts/build-android.sh`. Для x86_64-эмулятора — `./scripts/build-android.sh x86_64`.
 
@@ -165,6 +168,8 @@ Android-модуль линкует `libbox` (sing-box, GPLv3), поэтому �
 - `runtime/singbox.json` или `runtime/xray.json` — последний конфиг ядра;
 - `cores/` — скачанные sing-box/Xray и файлы GeoIP/GeoSite (ядро ProtoGrid хранится рядом с приложением);
 - `rulesets/` — кэш `*.srs` баз правил sing-box. При первом запуске заполняется зашитым слепком `geoip-ru`/`category-ru`, затем обновляется раз в 7 дней; при недоступности сети используются зашитая/сохранённая копия, отсутствующие правила пропускаются.
+
+Android не использует `config.json`: профили, настройки и точки графиков лежат в приватном `SharedPreferences` приложения, а базы правил — в `filesDir/rulesets`.
 
 ## Совместимость протоколов
 
@@ -212,13 +217,21 @@ ProtoGrid-core Lite — отдельная сборка того же форка
 .
 ├── crates/protogrid-core/     # модели, ссылки, подписки, Clash YAML, конфиги
 │                              # sing-box/Xray, OpenVPN, GeoIP, RTT/TTFB, системный прокси
+├── crates/protogrid-mobile/   # JNI-мост для Android: parseLinks, buildConfig, rulesets
 ├── apps/protogrid-desktop/    # нативное приложение egui/eframe
 │   ├── src/app.rs             # окно, трей, тема, жизненный цикл
 │   ├── src/engine.rs          # состояние, процессы ядер, подписки, RTT/TTFB, логи
 │   ├── src/installer.rs       # поиск/скачивание/распаковка ядер
+│   ├── src/deeplink.rs        # protogrid:// и передача ссылки работающему окну
+│   ├── src/single_instance.rs # один экземпляр на пользователя
 │   ├── src/ui.rs              # все экраны, формы и модальные окна
 │   ├── src/flags.rs           # флаги стран из assets/flags.rgba
 │   └── assets/                # шрифты, флаги, иконка
+├── apps/protogrid-android/    # Kotlin/Compose, VpnService, виджет, плитка
+├── forks/sing-box/            # исходники форка, из которого собирается ProtoGrid-core
+├── installer/                 # NSIS-установщик Windows
+├── scripts/                   # упаковка, сборка форка и Android, сайт
+├── site/                      # статическая страница GitHub Pages
 └── docs/                      # скриншоты, патчи форка, планы
 ```
 
@@ -229,7 +242,7 @@ ProtoGrid-core Lite — отдельная сборка того же форка
 
 ## Проверка
 
-- 103 юнит-теста `protogrid-core`; `cargo check` для desktop и mobile проходит.
+- 119 юнит-тестов `protogrid-core`; `cargo check` для desktop и mobile проходит.
 - Конфиги проверены на **sing-box 1.14.4** и **Xray 26.11.9**.
 - Реальное подключение через оба ядра проверено на Linux.
 - Код приложения проходит `cargo check` под Windows-таргет и собирается в нативный `.exe`.
@@ -258,7 +271,7 @@ ICMP не используется: raw-сокеты требуют прав и 
 - XDRIVE local и S3 проверены; Google Drive требует OAuth-учётных данных. Reality ML-DSA-65 проверен на production; MASQUE TCP/UDP работает.
 - Нет автоматического скачивания `wintun.dll`.
 - Системный прокси переключается целиком; прежние ручные настройки не восстанавливаются.
-- Нет синхронизации настроек и защиты от запуска второй копии.
+- Нет синхронизации настроек и профилей между устройствами.
 
 ### OpenVPN
 

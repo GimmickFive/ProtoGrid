@@ -640,6 +640,39 @@ code {
   background: rgba(245, 183, 78, 0.1);
 }
 
+/* Release banner */
+
+.release-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 22px;
+  padding: 24px 26px;
+  border: 1px solid rgba(100, 120, 255, 0.28);
+  border-radius: var(--radius);
+  background: linear-gradient(120deg, rgba(100, 120, 255, 0.14), rgba(139, 92, 246, 0.08) 55%, transparent);
+}
+
+.release-copy {
+  max-width: 760px;
+}
+
+.release-banner .eyebrow {
+  margin-bottom: 8px;
+}
+
+.release-banner h3 {
+  margin-bottom: 8px;
+  font-size: 19px;
+}
+
+.release-banner p {
+  font-size: 14px;
+  color: var(--muted);
+}
+
 /* Table */
 
 .table-wrap {
