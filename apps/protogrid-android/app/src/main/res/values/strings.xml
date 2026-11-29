@@ -16,4 +16,10 @@
     <string name="widget_stats">Прокси ↓ %1$s  ↑ %2$s</string>
     <string name="widget_stats_idle">Прокси ↓ —  ↑ —</string>
     <string name="widget_description">ProtoGrid: статус VPN, трафик через прокси и кнопка включения</string>
+    <string name="widget_always_on">Постоянная VPN</string>
+    <string name="widget_always_on_action">Настройки</string>
+    <string name="widget_turn_off_always_on">Открыть настройки постоянной VPN</string>
+    <string name="always_on_stop_title">VPN удерживается системой</string>
+    <string name="always_on_stop_open">Открыть настройки VPN</string>
+    <string name="always_on_stop_keep">Оставить включённым</string>
 </resources>
