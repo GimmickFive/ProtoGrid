@@ -139,7 +139,10 @@ case "$CHANNEL" in
   *)             FLAG="--latest" ;;
 esac
 
-gh release create "$TAG" dist/*.zip dist/*setup.exe \
+SETUP="dist/ProtoGrid-${VERSION}-windows-x64-setup.exe"
+ZIP="dist/ProtoGrid-${VERSION}-windows-x64-portable.zip"
+
+gh release create "$TAG" "$ZIP" "$SETUP" \
   --title "ProtoGrid $TAG" --notes-file "$NOTES" "$FLAG"
 ```
 
