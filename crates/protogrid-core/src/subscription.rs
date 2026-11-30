@@ -1,9 +1,11 @@
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 
 use crate::link::{parse_links, ParseOutcome};
 use crate::model::Server;
+use crate::util::{b64_decode_string, decode_uri_component};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -24,11 +26,42 @@ impl SubUserInfo {
     }
 }
 
+/// Provider-supplied subscription metadata. The names follow the de facto
+/// subscription headers used by Remnawave, Marzban, Xboard and the clients they
+/// target, so a provider only has to keep sending what it already sends.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SubscriptionMeta {
+    /// Display name: `profile-title`, `subscription-name` or the
+    /// `content-disposition` filename.
+    pub title: String,
+    /// Free-form description from `profile-description`. Some providers put it
+    /// on the second line of a base64 `profile-title` instead.
+    pub description: String,
+    /// Short announcement from `announce`, usually shown as a banner.
+    pub announce: String,
+    /// Support page from `support-url`.
+    pub support_url: String,
+    /// Provider account/subscription page from `profile-web-page-url`.
+    pub web_page_url: String,
+}
+
+impl SubscriptionMeta {
+    pub fn is_empty(&self) -> bool {
+        self.title.is_empty()
+            && self.description.is_empty()
+            && self.announce.is_empty()
+            && self.support_url.is_empty()
+            && self.web_page_url.is_empty()
+    }
+}
+
 #[derive(Debug)]
 pub struct FetchedSubscription {
     pub servers: Vec<Server>,
     pub errors: Vec<String>,
     pub userinfo: Option<SubUserInfo>,
+    pub metadata: SubscriptionMeta,
 }
 
 /// Parse the `subscription-userinfo` header used by most providers.
@@ -52,6 +85,205 @@ pub fn parse_userinfo(header: &str) -> SubUserInfo {
 
 pub fn parse_subscription_body(text: &str) -> ParseOutcome {
     parse_links(text)
+}
+
+/// Decode the `base64:` / `rwEncodeBase64:` prefixes used for non-Latin
+/// titles and announcements. Invalid base64 falls back to the raw value so a
+/// provider mistake does not hide the header completely.
+fn decode_header_text(raw: &str) -> String {
+    let raw = raw.trim();
+    let lower = raw.to_ascii_lowercase();
+    for prefix in ["base64:", "rwencodebase64:"] {
+        if lower.starts_with(prefix) {
+            if let Some(text) = b64_decode_string(&raw[prefix.len()..]) {
+                return text.trim().to_string();
+            }
+            break;
+        }
+    }
+    raw.to_string()
+}
+
+/// A `profile-title` may carry the name on the first line and a description on
+/// the rest. Keep both instead of dropping everything after the newline.
+fn split_title_description(title: &mut String, description: &mut String) {
+    if !description.is_empty() {
+        return;
+    }
+    let Some((first, rest)) = title.split_once('\n') else {
+        return;
+    };
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return;
+    }
+    *description = rest.to_string();
+    *title = first.trim().to_string();
+}
+
+fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    Some(decode_header_text(value))
+}
+
+fn header_url(headers: &HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Some(value.to_string())
+    } else {
+        None
+    }
+}
+
+fn filename_from_disposition(value: &str) -> Option<String> {
+    for part in value.split(';').skip(1) {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim().trim_matches('"');
+        if key.eq_ignore_ascii_case("filename*") {
+            // RFC 5987: charset'language'percent-encoded-name
+            let encoded = value.splitn(3, '\'').nth(2).unwrap_or(value);
+            if !encoded.is_empty() {
+                return Some(decode_uri_component(encoded));
+            }
+        } else if key.eq_ignore_ascii_case("filename") && !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn strip_subscription_extension(name: &str) -> String {
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    for extension in [".txt", ".yaml", ".yml", ".json"] {
+        if lower.ends_with(extension) {
+            return name[..name.len() - extension.len()].to_string();
+        }
+    }
+    name.to_string()
+}
+
+fn metadata_from_headers(headers: &HeaderMap) -> SubscriptionMeta {
+    let mut metadata = SubscriptionMeta::default();
+    metadata.title = header_text(headers, "profile-title")
+        .or_else(|| header_text(headers, "subscription-name"))
+        .unwrap_or_default();
+    metadata.description = header_text(headers, "profile-description").unwrap_or_default();
+    metadata.announce = header_text(headers, "announce").unwrap_or_default();
+    metadata.support_url = header_url(headers, "support-url").unwrap_or_default();
+    metadata.web_page_url = header_url(headers, "profile-web-page-url").unwrap_or_default();
+    if metadata.title.is_empty() {
+        if let Some(name) = headers
+            .get("content-disposition")
+            .and_then(|value| value.to_str().ok())
+            .and_then(filename_from_disposition)
+        {
+            metadata.title = strip_subscription_extension(&name);
+        }
+    }
+    split_title_description(&mut metadata.title, &mut metadata.description);
+    metadata
+}
+
+/// Some static hosts cannot set response headers, so clients accept the same
+/// values as `#profile-title: ...` / `//announce: ...` comment lines. Return the
+/// metadata and the body with those lines removed before link parsing.
+fn split_inline_metadata(body: &str) -> (SubscriptionMeta, String) {
+    let mut metadata = SubscriptionMeta::default();
+    let mut kept = String::with_capacity(body.len());
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        let comment = trimmed
+            .strip_prefix('#')
+            .or_else(|| trimmed.strip_prefix("//"))
+            .map(str::trim_start);
+        if let Some(comment) = comment {
+            if let Some((key, value)) = comment.split_once(':') {
+                let key = key.trim().to_ascii_lowercase();
+                let value = value.trim();
+                match key.as_str() {
+                    "profile-title" | "subscription-name" => {
+                        if metadata.title.is_empty() {
+                            metadata.title = decode_header_text(value);
+                        }
+                    }
+                    "profile-description" => {
+                        if metadata.description.is_empty() {
+                            metadata.description = decode_header_text(value);
+                        }
+                    }
+                    "announce" => {
+                        if metadata.announce.is_empty() {
+                            metadata.announce = decode_header_text(value);
+                        }
+                    }
+                    "support-url" => {
+                        if metadata.support_url.is_empty() {
+                            let lower = value.to_ascii_lowercase();
+                            if lower.starts_with("https://") || lower.starts_with("http://") {
+                                metadata.support_url = value.to_string();
+                            }
+                        }
+                    }
+                    "profile-web-page-url" => {
+                        if metadata.web_page_url.is_empty() {
+                            let lower = value.to_ascii_lowercase();
+                            if lower.starts_with("https://") || lower.starts_with("http://") {
+                                metadata.web_page_url = value.to_string();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if matches!(
+                    key.as_str(),
+                    "profile-title"
+                        | "subscription-name"
+                        | "profile-description"
+                        | "announce"
+                        | "support-url"
+                        | "profile-web-page-url"
+                ) {
+                    continue;
+                }
+            }
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    split_title_description(&mut metadata.title, &mut metadata.description);
+    (metadata, kept)
+}
+
+/// Headers win over inline values; fill only the gaps so a static host can add
+/// the fields the CDN strips.
+fn merge_metadata(target: &mut SubscriptionMeta, fallback: SubscriptionMeta) {
+    if target.title.is_empty() {
+        target.title = fallback.title;
+    }
+    if target.description.is_empty() {
+        target.description = fallback.description;
+    }
+    if target.announce.is_empty() {
+        target.announce = fallback.announce;
+    }
+    if target.support_url.is_empty() {
+        target.support_url = fallback.support_url;
+    }
+    if target.web_page_url.is_empty() {
+        target.web_page_url = fallback.web_page_url;
+    }
+    split_title_description(&mut target.title, &mut target.description);
 }
 
 /// Subscription URLs are credentials: they usually contain a token. Only
@@ -159,6 +391,7 @@ pub async fn fetch_subscription_with_hwid(
         .get("subscription-userinfo")
         .and_then(|value| value.to_str().ok())
         .map(parse_userinfo);
+    let header_metadata = metadata_from_headers(response.headers());
 
     let bytes = response
         .bytes()
@@ -174,7 +407,8 @@ pub async fn fetch_subscription_with_hwid(
         text = stripped.to_string();
     }
 
-    let outcome = parse_subscription_body(&text);
+    let (inline_metadata, body) = split_inline_metadata(&text);
+    let outcome = parse_subscription_body(&body);
     if outcome.servers.is_empty() {
         let reason = if outcome.errors.is_empty() {
             "в подписке не найдено серверов".to_string()
@@ -184,10 +418,14 @@ pub async fn fetch_subscription_with_hwid(
         return Err(reason);
     }
 
+    let mut metadata = header_metadata;
+    merge_metadata(&mut metadata, inline_metadata);
+
     Ok(FetchedSubscription {
         servers: outcome.servers,
         errors: outcome.errors,
         userinfo,
+        metadata,
     })
 }
 
@@ -195,6 +433,7 @@ pub async fn fetch_subscription_with_hwid(
 mod tests {
     use super::*;
     use base64::Engine;
+    use reqwest::header::HeaderValue;
 
     #[test]
     fn userinfo_header() {
@@ -202,6 +441,75 @@ mod tests {
         assert_eq!(info.used(), 300);
         assert_eq!(info.total, 10000);
         assert_eq!(info.expire, 1_700_000_000);
+    }
+
+    #[test]
+    fn reads_profile_metadata_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("profile-title", HeaderValue::from_static("base64:TXkgVlBO"));
+        headers.insert(
+            "profile-description",
+            HeaderValue::from_static("base64:RmFzdCBhbmQgc3RhYmxl"),
+        );
+        headers.insert(
+            "announce",
+            HeaderValue::from_static("base64:TWFpbnRlbmFuY2UgYXQgMzowMA=="),
+        );
+        headers.insert(
+            "support-url",
+            HeaderValue::from_static("https://t.me/support"),
+        );
+        headers.insert(
+            "profile-web-page-url",
+            HeaderValue::from_static("https://example.com/account"),
+        );
+        let metadata = metadata_from_headers(&headers);
+        assert_eq!(metadata.title, "My VPN");
+        assert_eq!(metadata.description, "Fast and stable");
+        assert_eq!(metadata.announce, "Maintenance at 3:00");
+        assert_eq!(metadata.support_url, "https://t.me/support");
+        assert_eq!(metadata.web_page_url, "https://example.com/account");
+    }
+
+    #[test]
+    fn content_disposition_is_a_title_fallback() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "content-disposition",
+            HeaderValue::from_static("attachment; filename=\"my-vpn.yaml\""),
+        );
+        assert_eq!(metadata_from_headers(&headers).title, "my-vpn");
+    }
+
+    #[test]
+    fn title_second_line_becomes_description() {
+        let mut title = "My VPN\nFast and stable".to_string();
+        let mut description = String::new();
+        split_title_description(&mut title, &mut description);
+        assert_eq!(title, "My VPN");
+        assert_eq!(description, "Fast and stable");
+    }
+
+    #[test]
+    fn inline_metadata_is_stripped_and_headers_win() {
+        let body = "#profile-title: Inline VPN\n\
+                    #profile-description: Inline description\n\
+                    #support-url: https://t.me/inline\n\
+                    vless://11111111-1111-1111-1111-111111111111@a.example:443#A\n";
+        let (inline, cleaned) = split_inline_metadata(body);
+        assert_eq!(inline.title, "Inline VPN");
+        assert_eq!(inline.description, "Inline description");
+        assert_eq!(inline.support_url, "https://t.me/inline");
+        assert!(!cleaned.contains("profile-title"));
+        assert!(cleaned.contains("vless://"));
+
+        let mut header = SubscriptionMeta {
+            title: "Header VPN".into(),
+            ..Default::default()
+        };
+        merge_metadata(&mut header, inline);
+        assert_eq!(header.title, "Header VPN");
+        assert_eq!(header.description, "Inline description");
     }
 
     #[test]
