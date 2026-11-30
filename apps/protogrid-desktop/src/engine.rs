@@ -522,6 +522,11 @@ pub struct Inner {
     /// Direct TCP RTT to the configured endpoint, DNS excluded. Skipped while
     /// TUN is active because the local stack would answer instantly.
     pub rtts: HashMap<String, Option<u32>>,
+    /// Why the last RTT probe produced no value. Kept next to the empty cell so
+    /// the UI can explain TUN, UDP and DNS failures instead of a bare dash.
+    pub rtt_errors: HashMap<String, String>,
+    /// Why the last TTFB probe produced no value.
+    pub ping_errors: HashMap<String, String>,
     pub loading_pings: HashSet<String>,
     /// Server ids with a country lookup in flight, so add + refresh + bootstrap
     /// never query the same address twice.
@@ -639,6 +644,8 @@ impl Inner {
             checking: self.checking,
             pings: self.pings.clone(),
             rtts: self.rtts.clone(),
+            ping_errors: self.ping_errors.clone(),
+            rtt_errors: self.rtt_errors.clone(),
             loading_pings: self.loading_pings.clone(),
             busy: self.busy.clone(),
             core_singbox: self.core_singbox.clone(),
@@ -678,6 +685,10 @@ pub struct Snapshot {
     pub pings: HashMap<String, Option<u32>>,
     /// Direct TCP RTT to the configured endpoint.
     pub rtts: HashMap<String, Option<u32>>,
+    /// Why the last RTT probe produced no value, if it failed.
+    pub rtt_errors: HashMap<String, String>,
+    /// Why the last TTFB probe produced no value, if it failed.
+    pub ping_errors: HashMap<String, String>,
     pub loading_pings: HashSet<String>,
     pub busy: HashSet<String>,
     pub core_singbox: Option<CoreInfo>,
@@ -728,6 +739,16 @@ impl Snapshot {
     /// HTTP TTFB through the node, if it has been measured.
     pub fn delay(&self, id: &str) -> Option<u32> {
         self.pings.get(id).copied().flatten()
+    }
+
+    /// Why RTT is unknown for this server, if the last probe failed.
+    pub fn rtt_error(&self, id: &str) -> Option<&str> {
+        self.rtt_errors.get(id).map(String::as_str)
+    }
+
+    /// Why TTFB is unknown for this server, if the last probe failed.
+    pub fn delay_error(&self, id: &str) -> Option<&str> {
+        self.ping_errors.get(id).map(String::as_str)
     }
 
     /// Last `range` chart samples, used by both the overview and charts pages.
@@ -1146,6 +1167,8 @@ impl Engine {
             logs: Journal::default(),
             pings: HashMap::new(),
             rtts: HashMap::new(),
+            ping_errors: HashMap::new(),
+            rtt_errors: HashMap::new(),
             loading_pings: HashSet::new(),
             country_lookups: HashSet::new(),
             busy: HashSet::new(),
@@ -2533,13 +2556,14 @@ impl Engine {
         if self.lock().busy.contains("ping-all") {
             return;
         }
-        let (servers, settings, active_id, connected) = {
+        let (servers, settings, active_id, connected, tun_active) = {
             let guard = self.lock();
             (
                 guard.config.servers.clone(),
                 guard.config.settings.clone(),
                 guard.config.active_server_id.clone(),
                 guard.status == ConnStatus::Connected,
+                guard.tun_active(),
             )
         };
         {
@@ -2562,16 +2586,20 @@ impl Engine {
                 let active_id = active_id.clone();
                 handles.push(tokio::spawn(async move {
                     let _permit = permit.acquire_owned().await.ok();
-                    ping_one(server, &settings, active_id.as_deref(), connected).await
+                    ping_one(
+                        server,
+                        &settings,
+                        active_id.as_deref(),
+                        connected,
+                        tun_active,
+                    )
+                    .await
                 }));
             }
             for handle in handles {
                 if let Ok(sample) = handle.await {
                     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.pings.insert(sample.id.clone(), sample.delay);
-                    guard.rtts.insert(sample.id.clone(), sample.rtt);
-                    guard.loading_pings.remove(&sample.id);
-                    guard.touch();
+                    apply_ping_sample(&mut guard, sample);
                 }
             }
             {
@@ -2590,7 +2618,7 @@ impl Engine {
     }
 
     pub fn ping_server(&self, id: &str) {
-        let (server, settings, active_id, connected) = {
+        let (server, settings, active_id, connected, tun_active) = {
             let guard = self.lock();
             let Some(server) = guard.config.server(id).cloned() else {
                 return;
@@ -2600,6 +2628,7 @@ impl Engine {
                 guard.config.settings.clone(),
                 guard.config.active_server_id.clone(),
                 guard.status == ConnStatus::Connected,
+                guard.tun_active(),
             )
         };
         {
@@ -2611,12 +2640,16 @@ impl Engine {
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
         self.spawn(async move {
-            let sample = ping_one(server, &settings, active_id.as_deref(), connected).await;
+            let sample = ping_one(
+                server,
+                &settings,
+                active_id.as_deref(),
+                connected,
+                tun_active,
+            )
+            .await;
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.pings.insert(sample.id.clone(), sample.delay);
-            guard.rtts.insert(sample.id.clone(), sample.rtt);
-            guard.loading_pings.remove(&sample.id);
-            guard.touch();
+            apply_ping_sample(&mut guard, sample);
             drop(guard);
             ctx.request_repaint();
         });
@@ -2654,7 +2687,8 @@ impl Engine {
                         .clone();
                     if let Some(id) = active_id {
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.pings.insert(id, Some(latency));
+                        guard.pings.insert(id.clone(), Some(latency));
+                        guard.ping_errors.remove(&id);
                         guard.touch();
                     }
                     push_toast(
@@ -2664,7 +2698,22 @@ impl Engine {
                         ToastKind::Success,
                     );
                 }
-                Err(error) => push_toast(&inner, &ctx, error, ToastKind::Error),
+                Err(error) => {
+                    let active_id = inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .config
+                        .active_server_id
+                        .clone();
+                    if let Some(id) = active_id {
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .ping_errors
+                            .insert(id, format!("локальный прокси: {error}"));
+                        guard.touch();
+                    }
+                    push_toast(&inner, &ctx, error, ToastKind::Error);
+                }
             }
         });
     }
@@ -3496,10 +3545,12 @@ fn resolve_countries(inner: Arc<Mutex<Inner>>, ctx: egui::Context, ids: Vec<Stri
         // add flow, a subscription refresh and the startup backfill at once.
         let claimed = {
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard
-                .config
-                .server(&id)
-                .is_some_and(|server| server.country.trim().is_empty())
+            let (needs_country, address) = match guard.config.server(&id) {
+                Some(server) => (server.country.trim().is_empty(), server.address.clone()),
+                None => (false, String::new()),
+            };
+            needs_country
+                && !geo_failure_is_fresh(&guard.config.geo_failures, &address, now_secs())
                 && guard.country_lookups.insert(id.clone())
         };
         if !claimed {
@@ -3524,8 +3575,16 @@ fn resolve_countries(inner: Arc<Mutex<Inner>>, ctx: egui::Context, ids: Vec<Stri
     }
 }
 
+/// Whether this address failed a country lookup recently enough to skip the
+/// network round trip.
+fn geo_failure_is_fresh(failures: &HashMap<String, i64>, address: &str, now: i64) -> bool {
+    failures
+        .get(&geo::cache_key(address))
+        .is_some_and(|at| now.saturating_sub(*at) < geo::NEGATIVE_TTL_SECS)
+}
+
 async fn lookup_country(inner: &Arc<Mutex<Inner>>, id: &str) -> bool {
-    let address = {
+    let (address, cached_failure) = {
         let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(server) = guard.config.server(id) else {
             return false;
@@ -3533,31 +3592,58 @@ async fn lookup_country(inner: &Arc<Mutex<Inner>>, id: &str) -> bool {
         if !server.country.trim().is_empty() {
             return false;
         }
-        server.address.clone()
+        let failed = geo_failure_is_fresh(&guard.config.geo_failures, &server.address, now_secs());
+        (server.address.clone(), failed)
     };
-    if address.trim().is_empty() {
+    if address.trim().is_empty() || cached_failure {
         return false;
     }
-    let Some(country) = geo::lookup_country(&address).await else {
-        return false;
-    };
+    let country = geo::lookup_country(&address).await;
+    let key = geo::cache_key(&address);
     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(server) = guard
-        .config
-        .servers
-        .iter_mut()
-        .find(|server| server.id == id)
-    else {
-        return false;
-    };
-    // The user may have edited the endpoint while the lookup was in flight.
-    if server.address != address || !server.country.trim().is_empty() {
-        return false;
+    match country {
+        Some(country) => {
+            let applied = {
+                let Some(server) = guard
+                    .config
+                    .servers
+                    .iter_mut()
+                    .find(|server| server.id == id)
+                else {
+                    return false;
+                };
+                // The user may have edited the endpoint while the lookup was
+                // in flight.
+                if server.address != address {
+                    false
+                } else {
+                    if server.country.trim().is_empty() {
+                        server.country = country;
+                    }
+                    true
+                }
+            };
+            if !applied {
+                return false;
+            }
+            guard.config.geo_failures.remove(&key);
+            let _ = guard.persist();
+            guard.touch();
+            true
+        }
+        None => {
+            // Remember the failure so the next launch or subscription refresh
+            // does not repeat the same blocked/rate-limited request burst.
+            let now = now_secs();
+            guard.config.geo_failures.insert(key, now);
+            guard
+                .config
+                .geo_failures
+                .retain(|_, at| now.saturating_sub(*at) < geo::NEGATIVE_TTL_SECS);
+            let _ = guard.persist();
+            false
+        }
     }
-    server.country = country;
-    let _ = guard.persist();
-    guard.touch();
-    true
 }
 
 fn server_key(server: &Server) -> String {
@@ -4397,7 +4483,9 @@ fn spawn_health_watchdog(
                     guard.config.settings.tun_active() && !guard.tun_suspended,
                 )
             };
-            let result = ping::http_proxy_ttfb(port, &test_url, HEALTH_WATCHDOG_TIMEOUT_MS).await;
+            // One request per tick: the watchdog retries every 6 s anyway, and
+            // a three-sample median would triple the traffic to the test URL.
+            let result = ping::http_proxy_probe(port, &test_url, HEALTH_WATCHDOG_TIMEOUT_MS).await;
             let error = {
                 let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.run_id != run_id || guard.status != ConnStatus::Connected {
@@ -5297,8 +5385,54 @@ struct PingSample {
     id: String,
     /// Direct TCP RTT, DNS excluded.
     rtt: Option<u32>,
+    /// Why the RTT probe returned nothing.
+    rtt_error: Option<String>,
     /// HTTP TTFB through the node (proxy or Clash API).
     delay: Option<u32>,
+    /// Why the TTFB probe returned nothing.
+    delay_error: Option<String>,
+}
+
+/// Stores both metrics and their failure reasons for one server. Keeping the
+/// reason next to the value is what lets the empty "—" cell explain itself.
+fn apply_ping_sample(guard: &mut Inner, sample: PingSample) {
+    let id = sample.id;
+    match sample.rtt {
+        Some(value) => {
+            guard.rtts.insert(id.clone(), Some(value));
+            guard.rtt_errors.remove(&id);
+        }
+        None => {
+            guard.rtts.insert(id.clone(), None);
+            match sample.rtt_error {
+                Some(error) => {
+                    guard.rtt_errors.insert(id.clone(), error);
+                }
+                None => {
+                    guard.rtt_errors.remove(&id);
+                }
+            }
+        }
+    }
+    match sample.delay {
+        Some(value) => {
+            guard.pings.insert(id.clone(), Some(value));
+            guard.ping_errors.remove(&id);
+        }
+        None => {
+            guard.pings.insert(id.clone(), None);
+            match sample.delay_error {
+                Some(error) => {
+                    guard.ping_errors.insert(id.clone(), error);
+                }
+                None => {
+                    guard.ping_errors.remove(&id);
+                }
+            }
+        }
+    }
+    guard.loading_pings.remove(&id);
+    guard.touch();
 }
 
 async fn ping_one(
@@ -5306,32 +5440,40 @@ async fn ping_one(
     settings: &Settings,
     active_id: Option<&str>,
     connected: bool,
+    tun_active: bool,
 ) -> PingSample {
     let id = server.id.clone();
     let is_active = active_id == Some(id.as_str());
     // With TUN up, a plain connect() is answered by the local sing-box stack
     // before the remote dial even starts, so it would report ~0-1 ms for every
     // server. Better no value than a fake one.
-    let rtt_allowed = !(connected && settings.tun_active());
+    let rtt_allowed = !(connected && tun_active);
     let rtt = async {
-        if rtt_allowed {
-            ping::tcp_rtt(&server, 3000).await.ok()
-        } else {
-            None
+        if !rtt_allowed {
+            return Err(
+                "TUN включён: прямой connect() перехватывает локальный стек ядра, \
+                 поэтому RTT не измеряется. Смотрите TTFB через узел."
+                    .to_string(),
+            );
         }
+        ping::tcp_rtt(&server, 3000).await
     };
     let delay = async {
         if !connected {
-            return None;
+            return Err("Нужно подключение: TTFB измеряется через узел.".to_string());
         }
         let mut value = None;
+        let mut last_error = None;
         if is_active {
-            value = ping::http_proxy_ttfb(settings.effective_http_port(), &settings.test_url, 7000)
+            match ping::http_proxy_ttfb(settings.effective_http_port(), &settings.test_url, 7000)
                 .await
-                .ok();
+            {
+                Ok(delay) => value = Some(delay),
+                Err(error) => last_error = Some(format!("локальный прокси: {error}")),
+            }
         }
         if value.is_none() && settings.core.is_singbox_like() {
-            value = ping::clash_delay(
+            match ping::clash_delay(
                 settings.clash_api_port,
                 &settings.clash_api_secret,
                 &id,
@@ -5339,12 +5481,40 @@ async fn ping_one(
                 5000,
             )
             .await
-            .ok();
+            {
+                Ok(delay) => value = Some(delay),
+                Err(error) => last_error = Some(format!("Clash API: {error}")),
+            }
         }
-        value
+        match value {
+            Some(value) => Ok(value),
+            None => Err(last_error.unwrap_or_else(|| {
+                if is_active {
+                    "TTFB не измерился: локальный прокси и Clash API не ответили.".to_string()
+                } else {
+                    "TTFB для неактивного узла доступен только через Clash API \
+                     (sing-box/ProtoGrid)."
+                        .to_string()
+                }
+            })),
+        }
     };
     let (rtt, delay) = tokio::join!(rtt, delay);
-    PingSample { id, rtt, delay }
+    let (rtt, rtt_error) = match rtt {
+        Ok(value) => (Some(value), None),
+        Err(error) => (None, Some(error)),
+    };
+    let (delay, delay_error) = match delay {
+        Ok(value) => (Some(value), None),
+        Err(error) => (None, Some(error)),
+    };
+    PingSample {
+        id,
+        rtt,
+        rtt_error,
+        delay,
+        delay_error,
+    }
 }
 
 /// Subscription refreshes also touch display-only fields (traffic counters in
@@ -5518,6 +5688,20 @@ mod tests {
             LogChannel::Process
         );
         assert_eq!(detect_log_channel("sing-box started"), LogChannel::System);
+    }
+
+    #[test]
+    fn geo_failure_cache_expires() {
+        let now = 1_000_000;
+        let mut failures = HashMap::new();
+        failures.insert(geo::cache_key("Example.COM"), now - 60);
+        assert!(geo_failure_is_fresh(&failures, "example.com", now));
+        assert!(!geo_failure_is_fresh(
+            &failures,
+            "example.com",
+            now + geo::NEGATIVE_TTL_SECS
+        ));
+        assert!(!geo_failure_is_fresh(&failures, "other.example", now));
     }
 
     #[test]

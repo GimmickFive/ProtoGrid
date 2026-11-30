@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::subscription::SubUserInfo;
@@ -896,6 +898,11 @@ pub struct AppConfig {
     pub custom_profiles: Vec<CustomProfile>,
     pub settings: Settings,
     pub active_server_id: Option<String>,
+    /// Unix time of the last failed country lookup per normalized address.
+    /// A negative cache: entries older than [`crate::geo::NEGATIVE_TTL_SECS`]
+    /// are ignored, so a provider outage does not repeat the same requests on
+    /// every launch or subscription refresh. Never exported with settings.
+    pub geo_failures: HashMap<String, i64>,
 }
 
 /// Portable, credential-free settings snapshot used by "Экспорт настроек".
@@ -960,6 +967,7 @@ impl Default for AppConfig {
             custom_profiles: Vec::new(),
             settings: Settings::default(),
             active_server_id: None,
+            geo_failures: HashMap::new(),
         }
     }
 }
