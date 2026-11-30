@@ -137,6 +137,18 @@ class AndroidSettings(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_SELECT, value).apply()
         }
 
+    /**
+     * Watchdog failover: probe the tunnel and switch to the next saved server
+     * when the current one stops carrying traffic (see FailoverController).
+     * On by default, like `auto_failover` on the desktop; `autoSelect` above is
+     * a different thing — the core's own urltest inside one config.
+     */
+    var autoFailover: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_FAILOVER, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_FAILOVER, value).apply()
+        }
+
     var autoSelectIntervalSeconds: Long
         get() = prefs.getLong(KEY_AUTO_SELECT_INTERVAL, 180L).coerceIn(30L, 3600L)
         set(value) {
@@ -283,5 +295,6 @@ class AndroidSettings(context: Context) {
         const val KEY_AUTO_SELECT = "auto_select"
         const val KEY_AUTO_SELECT_INTERVAL = "auto_select_interval"
         const val KEY_AUTO_SELECT_TOLERANCE = "auto_select_tolerance"
+        const val KEY_AUTO_FAILOVER = "auto_failover"
     }
 }
