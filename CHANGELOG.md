@@ -7,7 +7,7 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
-## [Не выпущено]
+## [0.10.0] — 2026-11-30
 
 ### Добавлено
 
@@ -731,6 +731,7 @@
 - Портативный профиль больше не попадает в zip-архив.
 
 [Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.9.0...dev
+[0.10.0]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.0
 [0.9.0]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.9.0
 [0.8.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.1...v0.7.2
