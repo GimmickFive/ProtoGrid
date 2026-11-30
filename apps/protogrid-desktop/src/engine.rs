@@ -135,6 +135,16 @@ const FAILOVER_NODE_DOWN_MIN_GAP: Duration = Duration::from_secs(15);
 /// at once, so the current one gets time to recover instead of restarting the
 /// core through the whole list.
 const FAILOVER_DEGRADED_MIN_GAP: Duration = Duration::from_secs(45);
+/// How often a running app re-checks subscription freshness. The check itself
+/// is local (12 h threshold, see `refresh_stale_subscriptions`), so a short
+/// tick costs nothing and keeps a long-running window from holding links the
+/// provider replaced yesterday. Before 30.11.2026 the only check was at
+/// startup, which meant a window left open for a week never refreshed.
+const SUBSCRIPTION_TICK: Duration = Duration::from_secs(15 * 60);
+/// Minimum gap between two "refresh because nobody answers" attempts. A
+/// provider-wide outage fails the watchdog every few seconds; without this
+/// floor each round would re-download the subscription.
+const FAILOVER_REFRESH_MIN_GAP: Duration = Duration::from_secs(5 * 60);
 
 /// Generated runtime configs duplicate every credential. Keep only the file
 /// for the core that is about to start; remove the rest (after disconnect or
@@ -539,6 +549,10 @@ pub struct Inner {
     /// network-wide outage cannot rotate through every node in seconds.
     /// Not persisted.
     pub last_failover_at: Option<Instant>,
+    /// When the subscription was last re-read because no saved server was
+    /// left. Bounds that fallback: a provider-wide outage would otherwise
+    /// download the subscription on every watchdog round. Not persisted.
+    pub failover_refresh_at: Option<Instant>,
     /// Server the running core was actually started with. Unlike
     /// `config.active_server_id` (the row selected in the list), this is what
     /// the exit traffic really uses.
@@ -1174,6 +1188,7 @@ impl Engine {
             busy: HashSet::new(),
             failover_failures: HashMap::new(),
             last_failover_at: None,
+            failover_refresh_at: None,
             connected_server_id: None,
             checking: false,
             child: None,
@@ -1327,6 +1342,19 @@ impl Engine {
                 }
             }
             refresh_stale_subscriptions(&inner, &ctx).await;
+            // Keep checking while the window stays open: `refresh_stale`
+            // decides by `last_updated`, so the tick only costs a lock and a
+            // comparison unless a subscription is actually 12 h old.
+            {
+                let tick_inner = inner.clone();
+                let tick_ctx = ctx.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(SUBSCRIPTION_TICK).await;
+                        refresh_stale_subscriptions(&tick_inner, &tick_ctx).await;
+                    }
+                });
+            }
             // Fill in flags for servers saved before country detection existed.
             let pending: Vec<String> = {
                 let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -4674,6 +4702,22 @@ fn spawn_health_watchdog(
     });
 }
 
+/// One failover attempt without side channels: the wrapper below decides
+/// whether "no candidates" is final or just means the subscription is stale.
+enum FailoverStep {
+    /// The core is switching (hot switch or restart); the watchdog stops here.
+    Switched,
+    /// Nothing to switch to within the saved servers.
+    NoCandidate { current: String, why: &'static str },
+    /// Stale run, busy core, disabled failover or a cooldown window.
+    Idle,
+}
+
+/// Rotates to the next saved server, and — before reporting "no candidates" —
+/// re-reads the subscription once. Providers move endpoints: without that
+/// refresh the client keeps dialling a link we replaced on the server, calls
+/// every node dead and gives up although the subscription already carries
+/// working ones (exactly what happened after the `gtw-*` rename).
 async fn failover_to_next(
     inner: &Arc<Mutex<Inner>>,
     ctx: &egui::Context,
@@ -4682,13 +4726,205 @@ async fn failover_to_next(
     no_candidates_logged: &mut bool,
     verdict: HealthVerdict,
 ) -> bool {
-    let message = {
+    let mut refreshed = false;
+    // All saved servers are cooling down: the rotation below would only cycle
+    // through links we already know are dead, so re-read the subscription
+    // first. `refresh_before_giving_up` is rate-limited on its own.
+    if all_candidates_cooling(inner, run_id) && refresh_before_giving_up(inner, ctx, run_id).await {
+        refreshed = true;
+    }
+    loop {
+        match failover_step(inner, ctx, run_id, probe_error, verdict).await {
+            FailoverStep::Switched => return true,
+            FailoverStep::Idle => return false,
+            FailoverStep::NoCandidate { current, why } => {
+                if !refreshed && refresh_before_giving_up(inner, ctx, run_id).await {
+                    refreshed = true;
+                    continue;
+                }
+                if !*no_candidates_logged {
+                    *no_candidates_logged = true;
+                    push_log(
+                        inner,
+                        ctx,
+                        "app",
+                        Some("warn"),
+                        format!("Узел «{current}» {why}, но запасных узлов нет"),
+                    );
+                }
+                return false;
+            }
+        }
+    }
+}
+
+/// True when every saved server except the active one has failed within the
+/// cooldown window, i.e. rotation has nothing healthy left to offer.
+fn all_candidates_cooling(inner: &Arc<Mutex<Inner>>, run_id: u64) -> bool {
+    let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+        return false;
+    }
+    let now = now_ms();
+    let current = guard.config.active_server_id.clone();
+    let mut others = guard
+        .config
+        .servers
+        .iter()
+        .filter(|server| Some(&server.id) != current.as_ref());
+    let mut any = false;
+    for server in others.by_ref() {
+        any = true;
+        let cooling = guard
+            .failover_failures
+            .get(&server.id)
+            .is_some_and(|at| now.saturating_sub(*at) < FAILOVER_COOLDOWN_MS);
+        if !cooling {
+            return false;
+        }
+    }
+    any
+}
+
+/// Re-reads the subscription that owns the active server, so a renamed or
+/// moved endpoint can still be found. Returns `true` when the caller should
+/// retry the rotation — that includes the second pass over servers the refresh
+/// brought or changed: their failure marks (and with them the cooldown) are
+/// dropped, otherwise the rotation would keep skipping links that have just
+/// been replaced.
+async fn refresh_before_giving_up(
+    inner: &Arc<Mutex<Inner>>,
+    ctx: &egui::Context,
+    run_id: u64,
+) -> bool {
+    let (sub_id, before) = {
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.run_id != run_id || guard.status != ConnStatus::Connected {
             return false;
         }
-        if guard.busy.contains("connection") || !guard.config.settings.auto_failover {
+        if !guard.config.settings.auto_update_subscriptions {
             return false;
+        }
+        if guard
+            .failover_refresh_at
+            .is_some_and(|at| at.elapsed() < FAILOVER_REFRESH_MIN_GAP)
+        {
+            return false;
+        }
+        let sub_id = guard
+            .config
+            .active_server_id
+            .as_deref()
+            .and_then(|id| guard.config.server(id))
+            .and_then(|server| server.subscription_id.clone());
+        let sub_id = match sub_id {
+            Some(id)
+                if guard
+                    .config
+                    .subscriptions
+                    .iter()
+                    .any(|sub| sub.id == id && sub.auto_update) =>
+            {
+                id
+            }
+            _ => return false,
+        };
+        let before: HashMap<String, String> = guard
+            .config
+            .servers
+            .iter()
+            .filter(|server| server.subscription_id.as_deref() == Some(sub_id.as_str()))
+            .map(|server| (server.id.clone(), server_key(server)))
+            .collect();
+        // Claim the attempt before the network call: the watchdog may fire
+        // again while the fetch is in flight, and a second download helps
+        // nobody.
+        guard.failover_refresh_at = Some(Instant::now());
+        (sub_id, before)
+    };
+    push_log(
+        inner,
+        ctx,
+        "app",
+        Some("info"),
+        "Запасных узлов нет — перечитываю подписку".to_string(),
+    );
+    ctx.request_repaint();
+    if let Err(error) = refresh_subscription_inner(inner, ctx, &sub_id).await {
+        push_log(
+            inner,
+            ctx,
+            "app",
+            Some("warn"),
+            format!("Подписка не обновилась: {error}"),
+        );
+        return false;
+    }
+    // Second pass: everything the provider added or changed becomes eligible
+    // again. Servers that came back byte-identical keep their cooldown — a
+    // provider-wide DPI block must not turn into a rotate-every-refresh loop.
+    let revived = {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = changed_servers(&before, &guard.config.servers, &sub_id);
+        let mut revived = Vec::new();
+        for (id, label) in changed {
+            if guard.failover_failures.remove(&id).is_some() {
+                revived.push(label);
+            }
+        }
+        guard.touch();
+        revived
+    };
+    if !revived.is_empty() {
+        push_log(
+            inner,
+            ctx,
+            "app",
+            Some("info"),
+            format!(
+                "Подписка обновилась — пробую заново: {}",
+                revived.join(", ")
+            ),
+        );
+    }
+    ctx.request_repaint();
+    true
+}
+
+/// Servers of `sub_id` that are new or whose endpoint changed since `before`
+/// (id → endpoint key). A refreshed link deserves another probe round even if
+/// the same id failed a minute ago; an identical one must keep its cooldown.
+fn changed_servers(
+    before: &HashMap<String, String>,
+    servers: &[Server],
+    sub_id: &str,
+) -> Vec<(String, String)> {
+    servers
+        .iter()
+        .filter(|server| server.subscription_id.as_deref() == Some(sub_id))
+        .filter(|server| {
+            before
+                .get(&server.id)
+                .is_none_or(|key| key != &server_key(server))
+        })
+        .map(|server| (server.id.clone(), endpoint_label(server)))
+        .collect()
+}
+
+async fn failover_step(
+    inner: &Arc<Mutex<Inner>>,
+    ctx: &egui::Context,
+    run_id: u64,
+    probe_error: &str,
+    verdict: HealthVerdict,
+) -> FailoverStep {
+    let message = {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+            return FailoverStep::Idle;
+        }
+        if guard.busy.contains("connection") || !guard.config.settings.auto_failover {
+            return FailoverStep::Idle;
         }
         // One switch per run is not enough, but switching every few seconds
         // during a provider-wide outage only restarts the core in a loop.
@@ -4696,10 +4932,10 @@ async fn failover_to_next(
             .last_failover_at
             .is_some_and(|at| at.elapsed() < failover_min_gap(verdict))
         {
-            return false;
+            return FailoverStep::Idle;
         }
         let Some(current_id) = guard.config.active_server_id.clone() else {
-            return false;
+            return FailoverStep::Idle;
         };
         let current = guard
             .config
@@ -4718,22 +4954,14 @@ async fn failover_to_next(
         .map(|server| (server.id.clone(), endpoint_label(server)));
         let Some((next_id, next_name)) = next else {
             drop(guard);
-            if !*no_candidates_logged {
-                *no_candidates_logged = true;
-                let why = match verdict {
+            return FailoverStep::NoCandidate {
+                current,
+                why: match verdict {
                     HealthVerdict::NodeDown => "не отвечает",
                     HealthVerdict::PathDegraded => "доступен, но трафик не идёт",
                     HealthVerdict::PathUnknown => "не пропускает трафик",
-                };
-                push_log(
-                    inner,
-                    ctx,
-                    "app",
-                    Some("warn"),
-                    format!("Узел «{current}» {why}, но запасных узлов нет"),
-                );
-            }
-            return false;
+                },
+            };
         };
         guard.config.active_server_id = Some(next_id);
         if let Err(error) = guard.persist() {
@@ -4741,7 +4969,7 @@ async fn failover_to_next(
             drop(guard);
             push_log(inner, ctx, "app", Some("error"), error.clone());
             push_toast(inner, ctx, error, ToastKind::Error);
-            return false;
+            return FailoverStep::Idle;
         }
         guard.status = ConnStatus::Connecting;
         guard.error = None;
@@ -4784,7 +5012,7 @@ async fn failover_to_next(
             }
         }
         clear_busy(inner, ctx, "connection");
-        return false;
+        return FailoverStep::Switched;
     }
     match connect_core(inner, ctx).await {
         Ok(ConnectOutcome::Healthy) => {}
@@ -4797,7 +5025,7 @@ async fn failover_to_next(
         }
     }
     clear_busy(inner, ctx, "connection");
-    true
+    FailoverStep::Switched
 }
 
 fn recent_tun_conflict(logs: &VecDeque<LogEntry>) -> bool {
@@ -5642,6 +5870,52 @@ fn core_config_changed(before: &[Server], after: &[Server]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_revives_only_new_or_changed_servers() {
+        // Before the refresh: two saved links, both already marked as failed.
+        let mut same = Server {
+            id: "same".into(),
+            subscription_id: Some("sub".into()),
+            ..Default::default()
+        };
+        same.address = "83.141.85.207".into();
+        let mut moved = Server {
+            id: "moved".into(),
+            subscription_id: Some("sub".into()),
+            ..Default::default()
+        };
+        moved.address = "89.108.79.5".into();
+        let mut before = HashMap::new();
+        before.insert(same.id.clone(), server_key(&same));
+        before.insert(moved.id.clone(), server_key(&moved));
+
+        // The provider moved "moved" to another host and added "fresh".
+        let mut moved_after = moved.clone();
+        moved_after.address = "2.56.122.100".into();
+        let fresh = Server {
+            id: "fresh".into(),
+            subscription_id: Some("sub".into()),
+            address: "45.89.111.143".into(),
+            ..Default::default()
+        };
+        // A server of another subscription must never be revived here.
+        let foreign = Server {
+            id: "foreign".into(),
+            subscription_id: Some("other".into()),
+            ..Default::default()
+        };
+
+        let servers = vec![same, moved_after, fresh, foreign];
+        let revived: Vec<String> = changed_servers(&before, &servers, "sub")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(revived, vec!["moved".to_string(), "fresh".to_string()]);
+        // The unchanged link keeps its failure mark, so a provider-wide block
+        // does not become a rotate-every-refresh loop.
+        assert!(!revived.contains(&"same".to_string()));
+    }
 
     #[test]
     fn route_split_always_matches_the_real_delta() {

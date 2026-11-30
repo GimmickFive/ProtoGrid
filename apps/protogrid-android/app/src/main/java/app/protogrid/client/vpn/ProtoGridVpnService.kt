@@ -54,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -84,6 +85,7 @@ class ProtoGridVpnService :
     private var clashApiSecret: String = ""
     private var notificationJob: Job? = null
     private var widgetJob: Job? = null
+    private var failoverJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -211,6 +213,7 @@ class ProtoGridVpnService :
 
             VpnState.update(VpnStatus.Connected)
             TrafficMonitor.start(scope, clashApiSecret)
+            startFailoverWatch()
             // Наборы правил докачиваем только через туннель: приложение исключено
             // из своего VPN, поэтому идём через локальный SOCKS ядра. Набор
             // применится при следующем подключении.
@@ -233,6 +236,112 @@ class ProtoGridVpnService :
         } finally {
             starting = false
         }
+    }
+
+    /**
+     * Watchdog mirroring the desktop client: probe the tunnel, and when the
+     * node stops carrying traffic rotate to the next saved server. Before
+     * reporting "no candidates" the subscription is re-read once — providers
+     * move endpoints, and a client that keeps dialling a replaced link reports
+     * every node as dead while the subscription already has working ones.
+     */
+    private fun startFailoverWatch() {
+        if (!AndroidSettings(this).autoFailover) {
+            failoverJob?.cancel()
+            failoverJob = null
+            return
+        }
+        if (failoverJob?.isActive == true) return
+        failoverJob = scope.launch { failoverLoop() }
+    }
+
+    private suspend fun failoverLoop() {
+        var deadRuns = 0
+        var degradedRuns = 0
+        val failedAt = mutableMapOf<String, Long>()
+        var lastSwitchAt = 0L
+        var lastRefreshAt = 0L
+        while (currentCoroutineContext().isActive) {
+            delay(FailoverController.PROBE_INTERVAL_MS)
+            // Reconnects and manual restarts pass through "Connecting": wait
+            // them out instead of ending the watch (only stopTunnel cancels).
+            if (VpnState.status.value != VpnStatus.Connected) {
+                deadRuns = 0
+                degradedRuns = 0
+                continue
+            }
+            val activeId = store.activeId() ?: continue
+            val profiles = store.profiles()
+            val current = profiles.firstOrNull { it.id == activeId } ?: continue
+            if (FailoverController.probeTunnel()) {
+                deadRuns = 0
+                degradedRuns = 0
+                failedAt.remove(activeId)
+                continue
+            }
+            val endpointAlive = FailoverController.endpointAlive(current)
+            if (endpointAlive) degradedRuns += 1 else deadRuns += 1
+            val needed = if (endpointAlive) {
+                FailoverController.DEGRADED_FAILURES
+            } else {
+                FailoverController.DEAD_FAILURES
+            }
+            val runs = if (endpointAlive) degradedRuns else deadRuns
+            if (runs < needed) continue
+            val now = System.currentTimeMillis()
+            val gap = if (endpointAlive) {
+                FailoverController.DEGRADED_MIN_GAP_MS
+            } else {
+                FailoverController.DEAD_MIN_GAP_MS
+            }
+            if (now - lastSwitchAt < gap) continue
+            failedAt[activeId] = now
+            var next = FailoverController.nextProfile(profiles, activeId, failedAt, now)
+            var refreshed = false
+            if (next == null && now - lastRefreshAt >= FailoverController.REFRESH_MIN_GAP_MS) {
+                lastRefreshAt = now
+                VpnState.setNotice("Узел «${current.name}» не отвечает — перечитываю подписку")
+                val before = profiles.associate { it.id to it.endpoint }
+                refreshed = refreshSubscriptions()
+                val after = store.profiles()
+                // Second pass over the refreshed list: links the provider just
+                // replaced get a fresh chance instead of inheriting the cooldown.
+                FailoverController.changedProfiles(before, after).forEach { failedAt.remove(it) }
+                next = FailoverController.nextProfile(after, activeId, failedAt, now)
+            }
+            if (next == null) {
+                val why = if (endpointAlive) "не пропускает трафик" else "не отвечает"
+                val tail = if (refreshed) "" else " (подписка не обновилась)"
+                VpnState.setNotice("Узел «${current.name}» $why, запасных узлов нет$tail")
+                Log.w(TAG, "failover: no candidates after ${current.endpoint}, refreshed=$refreshed")
+                return
+            }
+            deadRuns = 0
+            degradedRuns = 0
+            lastSwitchAt = System.currentTimeMillis()
+            store.setActive(next.id)
+            Log.i(TAG, "failover: ${current.endpoint} -> ${next.endpoint}")
+            startTunnel(force = true)
+            VpnState.setNotice(
+                if (endpointAlive) {
+                    "Узел «${current.name}» не пропускает трафик — переключился на «${next.name}»"
+                } else {
+                    "Узел «${current.name}» не отвечает — переключился на «${next.name}»"
+                },
+            )
+        }
+    }
+
+    /** Re-downloads every subscription that allows it; true if any succeeded. */
+    private fun refreshSubscriptions(): Boolean {
+        var refreshed = false
+        for (sub in store.subscriptions()) {
+            if (!sub.autoUpdate || sub.url.isBlank()) continue
+            val result = runCatching { store.refreshSubscription(sub.id) }.getOrNull() ?: continue
+            if (result.errors.isEmpty()) refreshed = true
+            Log.i(TAG, "failover refresh ${sub.name}: +${result.added}, errors=${result.errors.size}")
+        }
+        return refreshed
     }
 
     /// Копирует вшитый список РКН из assets в каталог наборов (если он там есть).
@@ -286,6 +395,8 @@ class ProtoGridVpnService :
         if (stopping) return
         stopping = true
         VpnState.setNotice(null)
+        failoverJob?.cancel()
+        failoverJob = null
         notificationJob?.cancel()
         notificationJob = null
         widgetJob?.cancel()
