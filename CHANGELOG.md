@@ -7,6 +7,18 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.10.2] — 2026-11-30
+
+### Исправлено
+
+- **Во вшитом в APK наборе РКН не было зоны `.market`.** CI собирает набор
+  своим скриптом (`scripts/build-rkn-ruleset.py`), а суффиксы целых зон в него
+  не перенесли — в APK 0.10.1 набор расходился с тем, что раздаётся с сервера,
+  и `.market` на свежей установке шёл напрямую до первого планового обновления
+  набора (до 7 дней). Скрипт приведён в соответствие с серверным
+  `build-rkn.py`, проверено на живом реестре: 1 661 138 суффиксов,
+  `lzt.market`/`lolz.guru` совпадают, `supermarket.com` — нет.
+
 ## [0.10.1] — 2026-11-30
 
 ### Изменено
@@ -753,6 +765,7 @@
 - Портативный профиль больше не попадает в zip-архив.
 
 [Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.9.0...dev
+[0.10.2]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.2
 [0.10.1]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.1
 [0.10.0]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.0
 [0.9.0]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.9.0

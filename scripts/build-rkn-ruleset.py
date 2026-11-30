@@ -25,6 +25,12 @@ from pathlib import Path
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 MAX_LEN = 253
 
+# Держать в синхроне с серверным `build-rkn.py` (ProxyProject): это те же
+# суффиксы, иначе вшитый в APK набор расходится с тем, что раздаётся. `.market`
+# — маркетплейсы аккаунтов: реестр покрывает ~79 доменов зоны, но не `lzt.market`,
+# поэтому зона добавлена целиком.
+EXTRA_SUFFIXES = ("market",)
+
 
 def read_domains(path: Path) -> set[str]:
     domains: set[str] = set()
@@ -58,7 +64,7 @@ def main() -> int:
     parser.add_argument("--tag", default="rkn")
     args = parser.parse_args()
 
-    domains = collapse(read_domains(args.list))
+    domains = sorted(set(collapse(read_domains(args.list))) | set(EXTRA_SUFFIXES))
     if not domains:
         print("список пуст", file=sys.stderr)
         return 1
