@@ -20,3 +20,8 @@ __pycache__/
 
 # JetBrains/Android Studio project files.
 .idea/
+
+# Набор «Заблокировано в РФ» вшивается в сборку, но в git не хранится:
+# 12 МБ бинарника на каждый коммит ни к чему. Перед упаковкой:
+#   bash scripts/fetch-rulesets.sh
+assets/rulesets/geosite-rkn-ru.srs

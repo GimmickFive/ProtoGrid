@@ -723,15 +723,23 @@ fn route_rule(rule: &RoutingRule) -> Option<Value> {
         RuleKind::Geoip => {
             let ips: Vec<String> = values
                 .iter()
+                .filter(|code| !crate::ruleset::is_xray_unsupported(code))
                 .map(|code| format!("geoip:{}", code.to_ascii_lowercase()))
                 .collect();
+            if ips.is_empty() {
+                return None;
+            }
             object.insert("ip".into(), json!(ips));
         }
         RuleKind::Geosite => {
             let domains: Vec<String> = values
                 .iter()
+                .filter(|code| !crate::ruleset::is_xray_unsupported(code))
                 .map(|code| format!("geosite:{}", code.to_ascii_lowercase()))
                 .collect();
+            if domains.is_empty() {
+                return None;
+            }
             object.insert("domain".into(), json!(domains));
         }
         RuleKind::ProcessName => {
@@ -774,6 +782,93 @@ mod tests {
         assert_eq!(config["routing"]["rules"][0]["outboundTag"], "direct");
         let text = serde_json::to_string(&config).unwrap();
         assert!(text.contains("geosite:category-ads-all"));
+    }
+
+    #[test]
+    fn market_suffix_goes_to_proxy_before_ru_rules() {
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &Settings::default(),
+            &default_rules(),
+        )
+        .unwrap();
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        let market = rules
+            .iter()
+            .position(|rule| {
+                rule["outboundTag"] == "proxy"
+                    && rule["domain"]
+                        .as_array()
+                        .is_some_and(|domains| domains.iter().any(|d| d == "domain:market"))
+            })
+            .expect("правило для доменов .market");
+        let ru = rules
+            .iter()
+            .position(|rule| {
+                rule["outboundTag"] == "direct"
+                    && rule["ip"]
+                        .as_array()
+                        .is_some_and(|ips| ips.iter().any(|ip| ip == "geoip:ru"))
+            })
+            .expect("правило geoip:ru");
+        assert!(
+            market < ru,
+            ".market должен уходить в прокси раньше RU-правил"
+        );
+        let accounts = rules
+            .iter()
+            .position(|rule| {
+                rule["outboundTag"] == "proxy"
+                    && rule["domain"]
+                        .as_array()
+                        .is_some_and(|domains| domains.iter().any(|d| d == "domain:lolz.guru"))
+            })
+            .expect("правило маркетплейсов аккаунтов");
+        assert!(
+            accounts < ru,
+            "маркетплейсы аккаунтов должны уходить в прокси раньше geoip:ru"
+        );
+    }
+
+    #[test]
+    fn custom_geosite_is_skipped_for_xray() {
+        let rules = vec![RoutingRule {
+            id: "rkn".into(),
+            name: "РКН".into(),
+            enabled: true,
+            action: RuleAction::Proxy,
+            kind: RuleKind::Geosite,
+            value: "rkn-ru, category-ads-all".into(),
+        }];
+        let config =
+            build_config(&[sample_server()], "srv-1", &Settings::default(), &rules).unwrap();
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(
+            !text.contains("geosite:rkn-ru"),
+            "неизвестный тег geosite ломает запуск Xray"
+        );
+        assert!(text.contains("geosite:category-ads-all"));
+
+        let only_custom = vec![RoutingRule {
+            value: "rkn-ru".into(),
+            ..rules[0].clone()
+        }];
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &Settings::default(),
+            &only_custom,
+        )
+        .unwrap();
+        assert!(
+            config["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|rule| rule["outboundTag"] != "proxy"),
+            "правило без встроенных тегов не должно превращаться в пустое совпадение"
+        );
     }
 
     #[test]

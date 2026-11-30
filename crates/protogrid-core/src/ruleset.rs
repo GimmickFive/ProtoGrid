@@ -11,6 +11,85 @@ pub struct RuleSetSource {
     pub url: String,
 }
 
+/// Наши наборы: тег правила → файл. Лежат у нас, потому что `raw.githubusercontent.com`
+/// из РФ недоступен (клиенты жили на копии из сборки), а списка РКН у апстрима нет.
+/// Раздаются с «ассетного» хоста под видом статики теста скорости.
+pub const CUSTOM_SOURCES: &[(&str, &str)] = &[
+    (
+        "geosite-rkn-ru",
+        "https://payload.dlspeed.ru/assets/test/rkn.bin",
+    ),
+    (
+        "geosite-category-ru",
+        "https://payload.dlspeed.ru/assets/test/category-ru.bin",
+    ),
+    (
+        "geosite-category-ads-all",
+        "https://payload.dlspeed.ru/assets/test/category-ads-all.bin",
+    ),
+    (
+        "geoip-ru",
+        "https://payload.dlspeed.ru/assets/test/ru-geoip.bin",
+    ),
+    (
+        "geoip-cf",
+        "https://payload.dlspeed.ru/assets/test/cf-ip.bin",
+    ),
+];
+
+/// Хост раздачи наборов. Клиент обязан гнать его через туннель: сервер пускает
+/// только наши выходы, а по пресету `.dlspeed.ru` уходит напрямую (RU-домен).
+pub const RULESET_HOST: &str = "payload.dlspeed.ru";
+
+/// True for tags that come from [`CUSTOM_SOURCES`] rather than SagerNet.
+pub fn is_custom_tag(tag: &str) -> bool {
+    CUSTOM_SOURCES.iter().any(|(custom, _)| *custom == tag)
+}
+
+/// Id подписки — последний сегмент пути ссылки (`…/<subId>`). Он же служит
+/// ключом доступа к нашим наборам: сервер отдаёт файл только по валидному id.
+pub fn sub_id_from_url(url: &str) -> Option<String> {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    let segment = without_query
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()?
+        .trim();
+    if !(8..=64).contains(&segment.len()) || segment.contains('.') {
+        return None;
+    }
+    if !segment
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(segment.to_string())
+}
+
+/// Добавляет ключ доступа к ссылке на наш набор. Чужие наборы (SagerNet) не трогаем.
+pub fn authorized_url(url: &str, sub_id: Option<&str>) -> String {
+    match sub_id {
+        Some(token) if !token.is_empty() => {
+            let separator = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{separator}sub={token}")
+        }
+        _ => url.to_string(),
+    }
+}
+
+/// Теги, которых нет в стандартных `geosite.dat`/`geoip.dat`: наш список РКН и
+/// IP-диапазоны Cloudflare. В Xray их нельзя выразить строкой `geosite:<tag>` /
+/// `geoip:<tag>` — неизвестный тег ломает запуск, поэтому такие правила
+/// пропускаются. Зеркалированные теги (`category-ru`, `category-ads-all`, `ru`)
+/// в стандартных базах есть, их Xray получает как обычно.
+pub const XRAY_UNSUPPORTED_TAGS: &[&str] = &["rkn-ru", "cf"];
+
+pub fn is_xray_unsupported(code: &str) -> bool {
+    let code = sanitize_code(code);
+    XRAY_UNSUPPORTED_TAGS.iter().any(|tag| *tag == code)
+}
+
 #[derive(Debug, Default)]
 pub struct PreparedRuleSets {
     pub available: Vec<String>,
@@ -59,9 +138,15 @@ pub fn sources(rules: &[RoutingRule]) -> Vec<RuleSetSource> {
             if sources.iter().any(|source| source.tag == tag) {
                 continue;
             }
-            let url = format!(
-                "https://raw.githubusercontent.com/SagerNet/{base}/rule-set/{kind}-{url_code}.srs"
-            );
+            let url = match CUSTOM_SOURCES
+                .iter()
+                .find(|(custom, _)| *custom == tag.as_str())
+            {
+                Some((_, url)) => (*url).to_string(),
+                None => format!(
+                    "https://raw.githubusercontent.com/SagerNet/{base}/rule-set/{kind}-{url_code}.srs"
+                ),
+            };
             sources.push(RuleSetSource { tag, url });
         }
     }
@@ -113,7 +198,18 @@ fn is_fresh(path: &Path, max_age: Duration) -> bool {
 ///
 /// The app uses the returned directory to build a sing-box config with local
 /// rule sets, so a subsequent start does not depend on GitHub being reachable.
-pub async fn prepare(sources: &[RuleSetSource], dir: &Path, max_age: Duration) -> PreparedRuleSets {
+///
+/// `local_proxy` — адрес локального прокси ядра (например `http://127.0.0.1:2080`).
+/// Наши наборы (`CUSTOM_SOURCES`) качаются **только** через него: прямой запрос
+/// с домашнего адреса виден провайдеру, поэтому без прокси они пропускаются —
+/// в сборке лежит вшитая копия, так что правило продолжает работать.
+pub async fn prepare(
+    sources: &[RuleSetSource],
+    dir: &Path,
+    max_age: Duration,
+    sub_id: Option<&str>,
+    local_proxy: Option<&str>,
+) -> PreparedRuleSets {
     let mut prepared = PreparedRuleSets::default();
     if sources.is_empty() {
         return prepared;
@@ -125,17 +221,34 @@ pub async fn prepare(sources: &[RuleSetSource], dir: &Path, max_age: Duration) -
         return prepared;
     }
 
-    let client = match reqwest::Client::builder()
-        .user_agent(format!("ProtoGrid/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(15))
-        .no_proxy()
+    let user_agent = format!("ProtoGrid/{}", env!("CARGO_PKG_VERSION"));
+    // Наш список РКН весит ~12 МБ, на мобильном канале 15 секунд не хватает.
+    let build = |proxy: Option<reqwest::Proxy>| {
+        let builder = reqwest::Client::builder()
+            .user_agent(&user_agent)
+            .timeout(Duration::from_secs(60));
+        match proxy {
+            Some(proxy) => builder.proxy(proxy),
+            None => builder.no_proxy(),
+        }
         .build()
-    {
+    };
+    let direct = match build(None) {
         Ok(client) => client,
         Err(error) => {
             prepared.errors.push(format!("HTTP-клиент: {error}"));
             return prepared;
         }
+    };
+    let proxied = match local_proxy.map(str::trim).filter(|url| !url.is_empty()) {
+        Some(url) => match reqwest::Proxy::all(url) {
+            Ok(proxy) => build(Some(proxy)).ok(),
+            Err(error) => {
+                prepared.errors.push(format!("прокси {url}: {error}"));
+                None
+            }
+        },
+        None => None,
     };
 
     let mut jobs = Vec::new();
@@ -144,17 +257,31 @@ pub async fn prepare(sources: &[RuleSetSource], dir: &Path, max_age: Duration) -
         if is_fresh(&path, max_age) {
             prepared.available.push(source.tag.clone());
         } else {
-            jobs.push((source.clone(), path));
+            if is_custom_tag(&source.tag) {
+                // Наши наборы — только через туннель, и только с ключом подписки.
+                // Без прокси не качаем вовсе (и не шумим: на старте ядра ещё
+                // нет, вшитая копия на месте, свежую докачает монитор).
+                let Some(client) = proxied.clone() else {
+                    continue;
+                };
+                jobs.push((
+                    source.clone(),
+                    path,
+                    authorized_url(&source.url, sub_id),
+                    client,
+                ));
+            } else {
+                jobs.push((source.clone(), path, source.url.clone(), direct.clone()));
+            }
         }
     }
 
     let mut handles = Vec::new();
-    for (source, path) in jobs {
-        let client = client.clone();
+    for (source, path, url, client) in jobs {
         handles.push(tokio::spawn(async move {
             let result = async {
                 let response = client
-                    .get(&source.url)
+                    .get(&url)
                     .send()
                     .await
                     .map_err(|error| format!("{error}"))?;
@@ -239,6 +366,82 @@ mod tests {
     }
 
     #[test]
+    fn custom_rkn_source_uses_our_host() {
+        let rules = vec![rule(RuleKind::Geosite, "rkn-ru")];
+        let sources = sources(&rules);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].tag, "geosite-rkn-ru");
+        assert!(
+            sources[0]
+                .url
+                .starts_with("https://payload.dlspeed.ru/assets/test/"),
+            "наш набор должен качаться с нашего хоста, а не с SagerNet: {}",
+            sources[0].url
+        );
+        assert!(is_xray_unsupported("rkn-ru"));
+        assert!(is_xray_unsupported("cf"));
+        // Зеркалированные теги в Xray есть — их не выкидываем.
+        assert!(!is_xray_unsupported("category-ru"));
+        assert!(!is_xray_unsupported("ru"));
+    }
+
+    #[test]
+    fn subscription_id_is_taken_from_url_tail() {
+        assert_eq!(
+            sub_id_from_url(
+                "https://sub.dlspeed.ru/0hw90cubhhj4e2qe/2183ef18-b6b3-41bf-8f5f-819599d6dfc4"
+            ),
+            Some("2183ef18-b6b3-41bf-8f5f-819599d6dfc4".into())
+        );
+        assert_eq!(
+            sub_id_from_url("https://sub.dlspeed.ru/0hw90cubhhj4e2qe/m7ly1ay4chloumwc/"),
+            Some("m7ly1ay4chloumwc".into())
+        );
+        // Хвост-домен или слишком короткий сегмент — не id.
+        assert_eq!(sub_id_from_url("https://example.com/sub"), None);
+        assert_eq!(sub_id_from_url("https://example.com/sub.txt"), None);
+        assert_eq!(sub_id_from_url("https://example.com/"), None);
+    }
+
+    #[test]
+    fn mirror_tags_resolve_to_our_host() {
+        for code in ["category-ru", "category-ads-all", "rkn-ru"] {
+            let sources = sources(&[rule(RuleKind::Geosite, code)]);
+            assert_eq!(sources.len(), 1);
+            assert!(
+                sources[0]
+                    .url
+                    .starts_with("https://payload.dlspeed.ru/assets/test/"),
+                "{code} должен качаться с нашего хоста: {}",
+                sources[0].url
+            );
+        }
+        let geoip = sources(&[rule(RuleKind::Geoip, "ru, cf")]);
+        assert_eq!(geoip.len(), 2);
+        assert!(geoip.iter().all(|source| source
+            .url
+            .starts_with("https://payload.dlspeed.ru/assets/test/")));
+        // Не наш тег по-прежнему идёт в SagerNet.
+        let foreign = sources(&[rule(RuleKind::Geosite, "google")]);
+        assert!(foreign[0].url.contains("githubusercontent.com"));
+    }
+
+    #[test]
+    fn authorized_url_adds_token_only_when_known() {
+        let url = "https://dlspeed.ru/rulesets/rkn-ru.srs";
+        assert_eq!(authorized_url(url, None), url);
+        assert_eq!(authorized_url(url, Some("")), url);
+        assert_eq!(
+            authorized_url(url, Some("abc12345")),
+            "https://dlspeed.ru/rulesets/rkn-ru.srs?sub=abc12345"
+        );
+        assert_eq!(
+            authorized_url("https://dlspeed.ru/x.srs?a=1", Some("abc12345")),
+            "https://dlspeed.ru/x.srs?a=1&sub=abc12345"
+        );
+    }
+
+    #[test]
     fn seed_bytes_fill_missing_files_only() {
         let dir = std::env::temp_dir().join(format!("protogrid-seed-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -272,7 +475,7 @@ mod tests {
             url: "http://127.0.0.1:1/missing.srs".into(),
         }];
         // Zero max age forces a refresh attempt; the local copy must survive.
-        let prepared = prepare(&sources, &dir, Duration::from_secs(0)).await;
+        let prepared = prepare(&sources, &dir, Duration::from_secs(0), None, None).await;
         assert_eq!(prepared.available, vec!["geosite-test".to_string()]);
         assert!(!prepared.errors.is_empty());
         assert!(dir.join("geosite-test.srs").is_file());

@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.8.0",
+      "softwareVersion": "0.9.0",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,14 +157,16 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.8.0</p>
-            <h3>Релиз: описание и анонсы подписок</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.9.0</p>
+            <h3>Релиз: свои наборы правил и список РКН</h3>
             <p>
-              Карточка подписки теперь показывает описание провайдера, анонс и
-              ссылки на поддержку и личный кабинет. ProtoGrid читает
-              <code>profile-title</code>, <code>profile-description</code>,
-              <code>announce</code> и служебные заголовки подписок, включая
-              base64 и inline-варианты для статических хостингов.
+              Пять наборов правил — список заблокированных в РФ доменов,
+              <code>category-ru</code>, реклама, <code>geoip ru</code> и диапазоны
+              Cloudflare — раздаются с нашего хоста и обновляются только через
+              туннель. GitHub из РФ недоступен, поэтому раньше обновление баз
+              фактически не работало. Каждый набор доступен по тегу для
+              собственных правил. Android докачивает базы через туннель, а в
+              полной сборке список РКН уже внутри.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

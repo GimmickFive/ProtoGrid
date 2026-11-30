@@ -25,6 +25,9 @@ import app.protogrid.client.data.AndroidSettings
 import app.protogrid.client.data.BackgroundAccess
 import app.protogrid.client.data.PerAppMode
 import app.protogrid.client.data.ProfileStore
+import app.protogrid.client.data.RULESET_PROXY_PORT
+import java.io.File
+import java.io.FileOutputStream
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
@@ -170,6 +173,9 @@ class ProtoGridVpnService :
                 ?: profiles.first().id.also { store.setActive(it) }
 
             val settings = AndroidSettings(this@ProtoGridVpnService)
+            // Full-сборка несёт список РКН в assets; lite его не содержит и
+            // докачает через туннель после подключения.
+            seedBundledRuleset(settings)
             runCatching {
                 CoreBridge.prepareRuleSets(
                     settings.routingJson(),
@@ -205,6 +211,20 @@ class ProtoGridVpnService :
 
             VpnState.update(VpnStatus.Connected)
             TrafficMonitor.start(scope, clashApiSecret)
+            // Наборы правил докачиваем только через туннель: приложение исключено
+            // из своего VPN, поэтому идём через локальный SOCKS ядра. Набор
+            // применится при следующем подключении.
+            scope.launch {
+                delay(RULESET_REFRESH_DELAY_MS)
+                runCatching {
+                    CoreBridge.prepareRuleSets(
+                        settings.routingJson("http://127.0.0.1:$RULESET_PROXY_PORT"),
+                        settings.rulesetDir.absolutePath,
+                        RULE_SET_MAX_AGE_SECONDS,
+                    )
+                }.onSuccess { Log.i(TAG, "rulesets: $it") }
+                    .onFailure { Log.w(TAG, "ruleset refresh failed", it) }
+            }
             updateNotification(getString(R.string.notification_connected))
             startNotificationUpdates()
             startWidgetUpdates()
@@ -212,6 +232,25 @@ class ProtoGridVpnService :
             fail(error.message ?: error.toString())
         } finally {
             starting = false
+        }
+    }
+
+    /// Копирует вшитый список РКН из assets в каталог наборов (если он там есть).
+    private fun seedBundledRuleset(settings: AndroidSettings) {
+        val dir = settings.rulesetDir
+        val target = File(dir, "geosite-rkn-ru.srs")
+        if (target.length() > 0L) return
+        if (!dir.exists() && !dir.mkdirs()) return
+        runCatching {
+            assets.open("rulesets/geosite-rkn-ru.srs").use { input ->
+                val tmp = File(dir, "geosite-rkn-ru.srs.tmp")
+                FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                if (!tmp.renameTo(target)) tmp.delete()
+            }
+            Log.i(TAG, "bundled ruleset seeded: ${target.length()} bytes")
+        }.onFailure {
+            // Lite-сборка: файла нет, это ожидаемо — набор придёт через туннель.
+            Log.i(TAG, "no bundled ruleset (lite build): ${it.message}")
         }
     }
 
@@ -689,6 +728,8 @@ class ProtoGridVpnService :
     companion object {
         private const val TAG = "ProtoGridVpn"
         private const val RULE_SET_MAX_AGE_SECONDS = 7L * 24 * 60 * 60
+        /// Даём ядру подняться и прогрузить правила, прежде чем лезть за наборами.
+        private const val RULESET_REFRESH_DELAY_MS = 20_000L
         private const val CHANNEL_ID = "protogrid_vpn"
         private const val CHANNEL_ID_NORMAL = "protogrid_vpn_normal"
         private const val CHANNEL_ID_SILENT = "protogrid_vpn_silent"

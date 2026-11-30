@@ -1202,6 +1202,24 @@ impl AppConfig {
 /// уходят в прокси раньше geoip/geosite-правил.
 const CLOUDFLARE_CIDRS: &str = "173.245.48.0/20, 103.21.244.0/22, 103.22.200.0/22, 103.31.4.0/22, 141.101.64.0/18, 108.162.192.0/18, 190.93.240.0/20, 188.114.96.0/20, 197.234.240.0/22, 198.41.128.0/17, 162.158.0.0/15, 104.16.0.0/13, 104.24.0.0/14, 172.64.0.0/13, 131.0.72.0/22, 2400:cb00::/32, 2606:4700::/32, 2803:f800::/32, 2405:b500::/32, 2405:8100::/32, 2a06:98c0::/29, 2c0f:f248::/32";
 const CLOUDFLARE_RULE_ID: &str = "default-cloudflare";
+/// Домены зоны `.market` (маркетплейсы аккаунтов вроде `lzt.market`) живут на
+/// российских IP, поэтому `geoip ru` уводил их мимо прокси — а часть таких
+/// площадок с домашнего RU-адреса недоступна. Правило стоит до RU-правил.
+const MARKET_RULE_ID: &str = "default-market-tld";
+const MARKET_DOMAIN_SUFFIX: &str = "market";
+/// Маркетплейсы аккаунтов на других зонах. Они есть в `category-ru` (значит,
+/// пресет отправлял их напрямую), а в реестре РКН — да, поэтому без явного
+/// правила не открываются с домашнего адреса.
+const ACCOUNT_MARKETS_RULE_ID: &str = "default-account-markets";
+const ACCOUNT_MARKETS: &str = "lzt.market, lolz.guru, lolz.live, lolz.su, lolz.sbs, lolz.market";
+/// Реестр РКН (домены, заблокированные в РФ). Публичной geosite-категории под
+/// него нет, набор собираем сами: см. `ruleset::CUSTOM_SOURCES`. Правило стоит
+/// до RU-правил, чтобы заблокированное не уходило в DIRECT по `geoip ru`.
+const RKN_RULE_ID: &str = "default-rkn-blocked";
+const RKN_RULE_TAG: &str = "rkn-ru";
+/// Раздача наборов идёт только через туннель, поэтому её хост уводим в прокси
+/// до RU-правил: иначе запрос с домашнего адреса получит 404 (и засветит IP).
+const RULESET_HOST_RULE_ID: &str = "default-ruleset-host";
 /// Shipped briefly in 0.4.4 for `web.telegram.ru`/`instagram.ru`; removed
 /// because those services live on `.org`/`.com`. Kept only for migration.
 const LEGACY_FORCED_PROXY_RULE_ID: &str = "default-forced-proxy";
@@ -1237,6 +1255,43 @@ pub fn default_rules() -> Vec<RoutingRule> {
             action: RuleAction::Proxy,
             kind: RuleKind::IpCidr,
             value: CLOUDFLARE_CIDRS.into(),
+        },
+        // Домены `.market` (маркетплейсы аккаунтов) держат российские IP, из-за
+        // чего `geoip ru` отправлял их напрямую. Ставим до RU-правил.
+        RoutingRule {
+            id: MARKET_RULE_ID.into(),
+            name: "Домены .market через прокси".into(),
+            enabled: true,
+            action: RuleAction::Proxy,
+            kind: RuleKind::DomainSuffix,
+            value: MARKET_DOMAIN_SUFFIX.into(),
+        },
+        RoutingRule {
+            id: ACCOUNT_MARKETS_RULE_ID.into(),
+            name: "Маркетплейсы аккаунтов".into(),
+            enabled: true,
+            action: RuleAction::Proxy,
+            kind: RuleKind::DomainSuffix,
+            value: ACCOUNT_MARKETS.into(),
+        },
+        // Набор скачивается отдельно (~12 МБ, обновление раз в неделю). Если он
+        // ещё не загружен, sing-box просто пропускает правило, Xray — тоже
+        // (см. `ruleset::is_custom_geosite`), так что пресет остаётся рабочим.
+        RoutingRule {
+            id: RKN_RULE_ID.into(),
+            name: "Заблокированные в РФ (РКН)".into(),
+            enabled: true,
+            action: RuleAction::Proxy,
+            kind: RuleKind::Geosite,
+            value: RKN_RULE_TAG.into(),
+        },
+        RoutingRule {
+            id: RULESET_HOST_RULE_ID.into(),
+            name: "Обновление наборов через прокси".into(),
+            enabled: true,
+            action: RuleAction::Proxy,
+            kind: RuleKind::DomainSuffix,
+            value: crate::ruleset::RULESET_HOST.into(),
         },
         RoutingRule {
             id: "default-local-domains".into(),
@@ -1345,32 +1400,42 @@ fn disable_process_rules(rules: &mut [RoutingRule]) {
     }
 }
 
-/// The bypass ruleset as shipped by older builds. Besides the process-rule and
-/// Cloudflare migrations, 0.4.4 briefly added a forced-proxy rule that is now
-/// removed.
+/// The bypass ruleset as shipped by older builds: a stored profile may lack any
+/// subset of rules added later (Cloudflare, `.market`, account markets) and still
+/// has to be upgraded instead of turning into a custom one. 0.4.4 also had a
+/// forced-proxy rule that is now removed.
 fn is_legacy_bypass(rules: &[RoutingRule]) -> bool {
+    const OPTIONAL_RULES: [&str; 5] = [
+        CLOUDFLARE_RULE_ID,
+        MARKET_RULE_ID,
+        ACCOUNT_MARKETS_RULE_ID,
+        RKN_RULE_ID,
+        RULESET_HOST_RULE_ID,
+    ];
     let canonical = default_rules();
-    for include_forced in [false, true] {
-        for drop_cloudflare in [false, true] {
-            for drop_process in [false, true] {
-                if !include_forced && !drop_cloudflare && !drop_process {
-                    continue;
+    // Bit 0 — старый forced-proxy, бит 1 — без process-правил, дальше — по
+    // одному биту на каждое необязательное правило.
+    for mask in 1u8..(1 << (OPTIONAL_RULES.len() + 2)) {
+        let include_forced = mask & 1 != 0;
+        let drop_process = mask & 2 != 0;
+        let mut variant: Vec<RoutingRule> = canonical
+            .iter()
+            .filter(|rule| {
+                if drop_process && rule.kind == RuleKind::ProcessName {
+                    return false;
                 }
-                let mut variant: Vec<RoutingRule> = canonical
+                !OPTIONAL_RULES
                     .iter()
-                    .filter(|rule| {
-                        !(drop_cloudflare && rule.id == CLOUDFLARE_RULE_ID)
-                            && !(drop_process && rule.kind == RuleKind::ProcessName)
-                    })
-                    .cloned()
-                    .collect();
-                if include_forced {
-                    variant.insert(0, legacy_forced_proxy_rule());
-                }
-                if same_rules(rules, &variant) {
-                    return true;
-                }
-            }
+                    .enumerate()
+                    .any(|(index, id)| mask & (1 << (index + 2)) != 0 && rule.id == *id)
+            })
+            .cloned()
+            .collect();
+        if include_forced {
+            variant.insert(0, legacy_forced_proxy_rule());
+        }
+        if same_rules(rules, &variant) {
+            return true;
         }
     }
     false
@@ -1486,6 +1551,144 @@ mod tests {
         assert_eq!(rules[cf].kind, RuleKind::IpCidr);
         assert!(rules[cf].value.contains("104.16.0.0/13"));
         assert!(rules[cf].value.contains("2606:4700::/32"));
+    }
+
+    #[test]
+    fn market_rule_sits_before_ru_rules() {
+        let rules = default_rules();
+        let market = rules
+            .iter()
+            .position(|rule| rule.id == MARKET_RULE_ID)
+            .expect("в пресете должно быть правило для .market");
+        let ru = rules
+            .iter()
+            .position(|rule| rule.id == "default-ru-geoip")
+            .expect("GeoIP ru");
+        assert!(market < ru, ".market должен проверяться раньше RU-правил");
+        assert_eq!(rules[market].action, RuleAction::Proxy);
+        assert_eq!(rules[market].kind, RuleKind::DomainSuffix);
+        assert_eq!(rules[market].value, "market");
+        assert!(rules[market].enabled);
+    }
+
+    #[test]
+    fn previous_bypass_profile_gains_market_rule() {
+        let mut config = AppConfig::default();
+        config.rules.retain(|rule| rule.id != MARKET_RULE_ID);
+        config.settings.routing_preset = Some(RoutingPreset::Bypass);
+        config.normalize();
+        assert_eq!(
+            config.settings.routing_preset,
+            Some(RoutingPreset::Bypass),
+            "прошлый пресет должен обновиться, а не стать custom"
+        );
+        assert!(config.rules.iter().any(|rule| rule.id == MARKET_RULE_ID));
+    }
+
+    #[test]
+    fn account_markets_rule_sits_before_ru_rules() {
+        let rules = default_rules();
+        let accounts = rules
+            .iter()
+            .position(|rule| rule.id == ACCOUNT_MARKETS_RULE_ID)
+            .expect("в пресете должно быть правило маркетплейсов аккаунтов");
+        let ru = rules
+            .iter()
+            .position(|rule| rule.id == "default-ru-geosite")
+            .expect("GeoSite category-ru");
+        assert!(
+            accounts < ru,
+            "маркетплейсы должны проверяться раньше category-ru"
+        );
+        assert_eq!(rules[accounts].action, RuleAction::Proxy);
+        assert_eq!(rules[accounts].kind, RuleKind::DomainSuffix);
+        for domain in [
+            "lzt.market",
+            "lolz.guru",
+            "lolz.live",
+            "lolz.su",
+            "lolz.sbs",
+        ] {
+            assert!(
+                rules[accounts]
+                    .value
+                    .split(',')
+                    .map(str::trim)
+                    .any(|value| value == domain),
+                "{domain} должен быть в правиле маркетплейсов"
+            );
+        }
+    }
+
+    #[test]
+    fn previous_bypass_profile_gains_account_markets_rule() {
+        let mut config = AppConfig::default();
+        config
+            .rules
+            .retain(|rule| rule.id != ACCOUNT_MARKETS_RULE_ID);
+        config.settings.routing_preset = Some(RoutingPreset::Bypass);
+        config.normalize();
+        assert_eq!(
+            config.settings.routing_preset,
+            Some(RoutingPreset::Bypass),
+            "пресет без нового правила должен обновиться"
+        );
+        assert!(config
+            .rules
+            .iter()
+            .any(|rule| rule.id == ACCOUNT_MARKETS_RULE_ID));
+    }
+
+    #[test]
+    fn rkn_rule_sits_before_ru_rules() {
+        let rules = default_rules();
+        let rkn = rules
+            .iter()
+            .position(|rule| rule.id == RKN_RULE_ID)
+            .expect("в пресете должно быть правило реестра РКН");
+        let ru = rules
+            .iter()
+            .position(|rule| rule.id == "default-ru-geoip")
+            .expect("GeoIP ru");
+        assert!(rkn < ru, "список РКН должен проверяться раньше RU-правил");
+        assert_eq!(rules[rkn].action, RuleAction::Proxy);
+        assert_eq!(rules[rkn].kind, RuleKind::Geosite);
+        assert_eq!(rules[rkn].value, RKN_RULE_TAG);
+        assert!(rules[rkn].enabled);
+    }
+
+    #[test]
+    fn previous_bypass_profile_gains_rkn_rule() {
+        let mut config = AppConfig::default();
+        config.rules.retain(|rule| rule.id != RKN_RULE_ID);
+        config.settings.routing_preset = Some(RoutingPreset::Bypass);
+        config.normalize();
+        assert_eq!(
+            config.settings.routing_preset,
+            Some(RoutingPreset::Bypass),
+            "пресет без правила РКН должен обновиться"
+        );
+        assert!(config.rules.iter().any(|rule| rule.id == RKN_RULE_ID));
+    }
+
+    #[test]
+    fn ruleset_host_goes_through_proxy_before_ru_rules() {
+        let rules = default_rules();
+        let host = rules
+            .iter()
+            .position(|rule| rule.id == RULESET_HOST_RULE_ID)
+            .expect("правило хоста раздачи наборов");
+        let ru = rules
+            .iter()
+            .position(|rule| rule.id == "default-ru-geoip")
+            .expect("GeoIP ru");
+        assert!(
+            host < ru,
+            "хост раздачи наборов должен уходить в прокси раньше RU-правил"
+        );
+        assert_eq!(rules[host].action, RuleAction::Proxy);
+        assert_eq!(rules[host].kind, RuleKind::DomainSuffix);
+        assert_eq!(rules[host].value, crate::ruleset::RULESET_HOST);
     }
 
     #[test]

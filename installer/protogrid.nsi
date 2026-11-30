@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 
 !define APP_NAME "ProtoGrid"
-!define APP_VERSION "0.8.0"
+!define APP_VERSION "0.9.0"
 !define APP_EXE "ProtoGrid.exe"
 !define CORE_EXE "protogrid-core.exe"
 !define CORE_LITE_EXE "protogrid-core-lite.exe"
@@ -18,7 +18,7 @@ InstallDirRegKey HKCU "Software\ProtoGrid" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.8.0.0"
+VIProductVersion "0.9.0.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "FileDescription" "${APP_NAME} setup"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
@@ -59,6 +59,12 @@ Section "ProtoGrid" SEC_APP
     SetOutPath "$INSTDIR\rulesets"
     File "..\assets\rulesets\geoip-ru.srs"
     File "..\assets\rulesets\geosite-category-ru.srs"
+    File "..\assets\rulesets\geosite-category-ads-all.srs"
+    ; Набор РКН вшивается, если его подложили перед упаковкой
+    ; (scripts/fetch-rulesets.sh); без файла сборка просто не содержит список.
+    !if /FILEEXISTS "..\assets\rulesets\geosite-rkn-ru.srs"
+    File "..\assets\rulesets\geosite-rkn-ru.srs"
+    !endif
     SetOutPath "$INSTDIR"
     File "..\reset-tun.bat"
     File "..\scripts\reset-tun.ps1"
@@ -102,6 +108,8 @@ Section "Uninstall"
     Delete "$INSTDIR\wintun.dll"
     Delete "$INSTDIR\rulesets\geoip-ru.srs"
     Delete "$INSTDIR\rulesets\geosite-category-ru.srs"
+    Delete "$INSTDIR\rulesets\geosite-category-ads-all.srs"
+    Delete "$INSTDIR\rulesets\geosite-rkn-ru.srs"
     RMDir "$INSTDIR\rulesets"
     Delete "$INSTDIR\reset-tun.bat"
     Delete "$INSTDIR\reset-tun.ps1"
