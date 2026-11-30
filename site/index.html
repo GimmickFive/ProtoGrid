@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.10.0",
+      "softwareVersion": "0.10.1",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,17 +157,16 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.10.0</p>
-            <h3>Релиз: клиенты сами перечитывают подписку</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.10.1</p>
+            <h3>Релиз: меньше правил, маркетплейсы в наборе РКН</h3>
             <p>
-              Раньше подписка обновлялась только при запуске приложения, а
-              фейловер переключал лишь между уже сохранёнными серверами:
-              переезд узла на другой адрес выглядел как «все узлы мертвы».
-              Теперь свежесть подписок проверяется и во время работы, а когда
-              запасных узлов не осталось, клиент перечитывает подписку, снимает
-              метку «упал» с новых и изменённых серверов и проходит ротацию
-              заново. На Android появился фейловер: проба туннеля каждые 6
-              секунд и переключение на следующий сервер с уведомлением.
+              Отдельные правила «Домены .market через прокси» и «Маркетплейсы
+              аккаунтов» больше не нужны: зона <code>.market</code> целиком
+              лежит в наборе РКН, а <code>lolz.*</code> и так в реестре. В
+              правилах на две строки меньше, поведение то же — <code>lzt.market</code>
+              по-прежнему идёт через прокси, хотя в реестре его нет. Профили
+              0.10.0 обновляются сами. На ядре Xray наборы правил не
+              поддерживаются, там эти сайты остаются напрямую.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

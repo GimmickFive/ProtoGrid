@@ -785,7 +785,12 @@ mod tests {
     }
 
     #[test]
-    fn market_suffix_goes_to_proxy_before_ru_rules() {
+    fn market_rules_do_not_leak_into_xray_config() {
+        // `.market` и маркетплейсы аккаунтов переехали в набор РКН, а его Xray
+        // не умеет: `is_xray_unsupported` выкидывает тег `rkn-ru`. Отдельных
+        // правил в конфиге быть не должно, иначе вернётся дубль, который убрали
+        // из пресета. Ограничение: на Xray `.market` идёт напрямую, как и
+        // остальные домены реестра.
         let config = build_config(
             &[sample_server()],
             "srv-1",
@@ -793,42 +798,12 @@ mod tests {
             &default_rules(),
         )
         .unwrap();
-        let rules = config["routing"]["rules"].as_array().unwrap();
-        let market = rules
-            .iter()
-            .position(|rule| {
-                rule["outboundTag"] == "proxy"
-                    && rule["domain"]
-                        .as_array()
-                        .is_some_and(|domains| domains.iter().any(|d| d == "domain:market"))
-            })
-            .expect("правило для доменов .market");
-        let ru = rules
-            .iter()
-            .position(|rule| {
-                rule["outboundTag"] == "direct"
-                    && rule["ip"]
-                        .as_array()
-                        .is_some_and(|ips| ips.iter().any(|ip| ip == "geoip:ru"))
-            })
-            .expect("правило geoip:ru");
-        assert!(
-            market < ru,
-            ".market должен уходить в прокси раньше RU-правил"
-        );
-        let accounts = rules
-            .iter()
-            .position(|rule| {
-                rule["outboundTag"] == "proxy"
-                    && rule["domain"]
-                        .as_array()
-                        .is_some_and(|domains| domains.iter().any(|d| d == "domain:lolz.guru"))
-            })
-            .expect("правило маркетплейсов аккаунтов");
-        assert!(
-            accounts < ru,
-            "маркетплейсы аккаунтов должны уходить в прокси раньше geoip:ru"
-        );
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(!text.contains("domain:market"));
+        assert!(!text.contains("lolz"));
+        assert!(!text.contains("geosite:rkn-ru"));
+        // RU-правила остаются: на Xray они по-прежнему работают.
+        assert!(text.contains("geosite:category-ru"));
     }
 
     #[test]
