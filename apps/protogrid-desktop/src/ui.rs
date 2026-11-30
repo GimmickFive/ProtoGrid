@@ -3275,6 +3275,7 @@ fn metric_cell(
     value: Option<u32>,
     loading: bool,
     via_node: bool,
+    error: Option<&str>,
     empty_hint: &str,
 ) {
     ui.allocate_ui_with_layout(
@@ -3309,7 +3310,7 @@ fn metric_cell(
                         .color(p.faint)
                         .family(FontFamily::Monospace),
                 )
-                .on_hover_text(empty_hint);
+                .on_hover_text(error.unwrap_or(empty_hint));
             }
         },
     );
@@ -3497,6 +3498,7 @@ fn server_row(
         snapshot.rtt(&server.id),
         snapshot.loading_pings.contains(&server.id),
         false,
+        snapshot.rtt_error(&server.id),
         "RTT не измеряется при включённом TUN, а для UDP-сервера без TCP-порта его нет.",
     );
     metric_cell(
@@ -3506,6 +3508,7 @@ fn server_row(
         snapshot.delay(&server.id),
         snapshot.loading_pings.contains(&server.id),
         true,
+        snapshot.delay_error(&server.id),
         "HTTP TTFB через узел появляется после подключения.",
     );
 
