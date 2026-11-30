@@ -161,6 +161,27 @@ jobs:
             exit 1
           }
 
+      # Full-сборка вшивает список РКН. Файл в git не хранится (12 МБ, меняется
+      # еженедельно), а наша раздача закрыта IP-фильтром и ключом подписки —
+      # поэтому собираем набор прямо здесь из публичного реестра.
+      - name: Build RKN ruleset for the full APK
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          version=1.12.9
+          curl -fsSL --max-time 300 -o /tmp/sb.tgz \
+            "https://github.com/SagerNet/sing-box/releases/download/v${version}/sing-box-${version}-linux-amd64.tar.gz"
+          tar -xzf /tmp/sb.tgz -C /tmp
+          curl -fsSL --max-time 300 -o /tmp/domains.lst \
+            https://antifilter.download/list/domains.lst
+          python3 scripts/build-rkn-ruleset.py \
+            --list /tmp/domains.lst \
+            --out /tmp/rkn \
+            --sing-box "/tmp/sing-box-${version}-linux-amd64/sing-box" \
+            --tag rkn
+          cp /tmp/rkn/rkn.srs assets/rulesets/geosite-rkn-ru.srs
+          ls -lh assets/rulesets/geosite-rkn-ru.srs
+
       - name: Build release APKs
         working-directory: apps/protogrid-android
         env:
