@@ -87,6 +87,8 @@ fun RoutingScreen(
     autoSelect: Boolean,
     autoSelectInterval: Long,
     autoSelectTolerance: Long,
+    failover: Boolean,
+    onFailover: (Boolean) -> Unit,
     onAutoSelect: (Boolean) -> Unit,
     onAutoSelectInterval: (Long) -> Unit,
     onAutoSelectTolerance: (Long) -> Unit,
@@ -171,6 +173,8 @@ fun RoutingScreen(
                 autoSelect = autoSelect,
                 autoSelectInterval = autoSelectInterval,
                 autoSelectTolerance = autoSelectTolerance,
+                failover = failover,
+                onFailover = onFailover,
                 onAutoSelect = onAutoSelect,
                 onAutoSelectInterval = onAutoSelectInterval,
                 onAutoSelectTolerance = onAutoSelectTolerance,
@@ -543,6 +547,8 @@ private fun TrafficRouting(
     autoSelect: Boolean,
     autoSelectInterval: Long,
     autoSelectTolerance: Long,
+    failover: Boolean,
+    onFailover: (Boolean) -> Unit,
     onAutoSelect: (Boolean) -> Unit,
     onAutoSelectInterval: (Long) -> Unit,
     onAutoSelectTolerance: (Long) -> Unit,
@@ -941,6 +947,46 @@ private fun TrafficRouting(
                         Switch(
                             checked = autoSelect,
                             onCheckedChange = onAutoSelect,
+                            modifier = Modifier.height(28.dp),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Pg.accent,
+                                uncheckedThumbColor = Pg.muted,
+                                uncheckedTrackColor = Pg.panel2,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(Pg.line),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Фейловер",
+                                color = Pg.text,
+                                fontFamily = Inter,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Проверяет туннель и сам переключает сервер, " +
+                                    "если текущий перестал пропускать трафик",
+                                color = Pg.faint,
+                                fontFamily = Inter,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = failover,
+                            onCheckedChange = onFailover,
                             modifier = Modifier.height(28.dp),
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,

@@ -265,6 +265,7 @@ private fun ProtoGridApp(
     var autoSelect by remember { mutableStateOf(routingSettings.autoSelect) }
     var autoSelectInterval by remember { mutableStateOf(routingSettings.autoSelectIntervalSeconds) }
     var autoSelectTolerance by remember { mutableStateOf(routingSettings.autoSelectToleranceMs) }
+    var autoFailover by remember { mutableStateOf(routingSettings.autoFailover) }
     var autoStart by remember { mutableStateOf(routingSettings.autoStart) }
     var autoStartAllowed by remember { mutableStateOf(BackgroundAccess.autoStartAllowed(context)) }
     var notificationsAllowed by remember { mutableStateOf(areNotificationsAllowed(context)) }
@@ -783,6 +784,16 @@ private fun ProtoGridApp(
                         autoSelect = autoSelect,
                         autoSelectInterval = autoSelectInterval,
                         autoSelectTolerance = autoSelectTolerance,
+                        failover = autoFailover,
+                        onFailover = { enabled ->
+                            autoFailover = enabled
+                            routingSettings.autoFailover = enabled
+                            // The watchdog is started when a tunnel connects, so
+                            // switching it on mid-session needs a reconnect.
+                            if (status == VpnStatus.Connected || status == VpnStatus.Connecting) {
+                                ProtoGridVpnService.reconnect(context)
+                            }
+                        },
                         onAutoSelect = { enabled ->
                             autoSelect = enabled
                             routingSettings.autoSelect = enabled
