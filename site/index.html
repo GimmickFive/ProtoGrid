@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.7.2",
+      "softwareVersion": "0.8.0",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,14 +157,14 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.7.2</p>
-            <h3>Патч: понятные задержки и меньше фоновых запросов</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.8.0</p>
+            <h3>Релиз: описание и анонсы подписок</h3>
             <p>
-              Пустая ячейка <code>RTT</code>/<code>TTFB</code> теперь объясняет
-              причину: TUN, UDP без TCP-порта, DNS, таймаут или ошибка
-              прокси/Clash API. Watchdog авто-фейловера делает один запрос
-              вместо трёх, а неудачная геолокация сервера кэшируется на 3 часа
-              и не повторяется при каждом запуске.
+              Карточка подписки теперь показывает описание провайдера, анонс и
+              ссылки на поддержку и личный кабинет. ProtoGrid читает
+              <code>profile-title</code>, <code>profile-description</code>,
+              <code>announce</code> и служебные заголовки подписок, включая
+              base64 и inline-варианты для статических хостингов.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
@@ -192,7 +192,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 8l7-5 7 5M5 16l7 5 7-5" /></svg>
             </div>
             <h3>Импорт и подписки</h3>
-            <p>VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC и OpenVPN. Ссылки, QR-коды, профили <code>.ovpn</code>, Clash YAML и автообновление подписок раз в 12 часов.</p>
+            <p>VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC и OpenVPN. Ссылки, QR-коды, профили <code>.ovpn</code>, Clash YAML, автообновление подписок, описание и анонсы провайдера.</p>
           </article>
 
           <article class="feature-card">

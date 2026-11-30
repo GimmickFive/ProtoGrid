@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -2328,6 +2329,7 @@ private fun SubscriptionCard(
     onConnectOnOpen: (Boolean) -> Unit,
 ) {
     var showSettings by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
     val now = System.currentTimeMillis() / 1000
     val fraction = if (sub.total > 0) {
         (sub.used.toFloat() / sub.total.toFloat()).coerceIn(0f, 1f)
@@ -2357,6 +2359,17 @@ private fun SubscriptionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (sub.description.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = sub.description,
+                            color = Pg.muted,
+                            fontFamily = Inter,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Switch(
@@ -2448,6 +2461,64 @@ private fun SubscriptionCard(
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                 )
+            }
+
+            if (sub.announce.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Pg.accentSoft)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "!",
+                        color = Pg.accent2,
+                        fontFamily = Inter,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = sub.announce,
+                        color = Pg.text,
+                        fontFamily = Inter,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                    )
+                }
+            }
+
+            if (sub.supportUrl.isNotBlank() || sub.webPageUrl.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (sub.supportUrl.isNotBlank()) {
+                        Text(
+                            text = "Поддержка",
+                            color = Pg.accent2,
+                            fontFamily = Inter,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable {
+                                uriHandler.openUri(sub.supportUrl)
+                            },
+                        )
+                    }
+                    if (sub.webPageUrl.isNotBlank()) {
+                        Text(
+                            text = "Сайт",
+                            color = Pg.accent2,
+                            fontFamily = Inter,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable {
+                                uriHandler.openUri(sub.webPageUrl)
+                            },
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(4.dp))
