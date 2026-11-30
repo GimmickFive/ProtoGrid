@@ -3776,11 +3776,49 @@ fn subscription_card(
                         .truncate()
                         .selectable(false),
                     );
+                    if !sub.metadata.description.trim().is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&sub.metadata.description)
+                                    .size(10.5)
+                                    .color(p.muted),
+                            )
+                            .truncate()
+                            .show_tooltip_when_elided(true)
+                            .selectable(false),
+                        );
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     badge(ui, p, status_text, status_fg, status_bg, true);
                 });
             });
+            if !sub.metadata.announce.trim().is_empty() {
+                ui.add_space(9.0);
+                Frame::new()
+                    .fill(p.accent_soft)
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(egui_phosphor::regular::INFO)
+                                    .size(11.0)
+                                    .color(p.accent_2),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&sub.metadata.announce)
+                                        .size(10.5)
+                                        .color(p.text),
+                                )
+                                .truncate()
+                                .show_tooltip_when_elided(true)
+                                .selectable(false),
+                            );
+                        });
+                    });
+            }
             ui.add_space(13.0);
             let boxes = [
                 ("Серверы", servers.to_string()),
@@ -3907,6 +3945,18 @@ fn subscription_card(
                     .clicked()
                     {
                         engine.refresh_subscription(sub.id.clone());
+                    }
+                    if !sub.metadata.support_url.trim().is_empty()
+                        && small_ghost(ui, p, egui_phosphor::regular::QUESTION, "Поддержка")
+                            .clicked()
+                    {
+                        engine.open_url(sub.metadata.support_url.clone());
+                    }
+                    if !sub.metadata.web_page_url.trim().is_empty()
+                        && small_ghost(ui, p, egui_phosphor::regular::GLOBE, "Сайт провайдера")
+                            .clicked()
+                    {
+                        engine.open_url(sub.metadata.web_page_url.clone());
                     }
                 });
             });
