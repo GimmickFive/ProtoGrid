@@ -29,9 +29,12 @@ const ANDROID_CORE_VERSION: &str = "1.14.4";
 static GEOIP_RU_SRS: &[u8] = include_bytes!("../../../assets/rulesets/geoip-ru.srs");
 static GEOSITE_CATEGORY_RU_SRS: &[u8] =
     include_bytes!("../../../assets/rulesets/geosite-category-ru.srs");
+static GEOSITE_CATEGORY_ADS_ALL_SRS: &[u8] =
+    include_bytes!("../../../assets/rulesets/geosite-category-ads-all.srs");
 static BUNDLED_RULESETS: &[(&str, &[u8])] = &[
     ("geoip-ru.srs", GEOIP_RU_SRS),
     ("geosite-category-ru.srs", GEOSITE_CATEGORY_RU_SRS),
+    ("geosite-category-ads-all.srs", GEOSITE_CATEGORY_ADS_ALL_SRS),
 ];
 
 /// Set from Kotlin before the first config build: the Android lite flavor
@@ -47,6 +50,11 @@ struct RoutingInput {
     final_action: String,
     rules: Vec<RoutingRule>,
     rule_set_dir: String,
+    /// Ссылки подписок: из них берётся id, без которого наши наборы отдают 404.
+    subscription_urls: Vec<String>,
+    /// Локальный прокси ядра для докачки наборов (`socks5://127.0.0.1:2081`).
+    /// Пусто — наборы не качаем (на старте ядра ещё нет).
+    local_proxy: String,
     /// Android uses the sing-box-like ProtoGrid-core, so the strategy is
     /// always urltest; interval and tolerance are still user-tunable.
     auto_select: bool,
@@ -97,9 +105,29 @@ fn android_settings() -> Settings {
 
 /// Remove desktop-only bits and pick a TUN stack that works over a
 /// `VpnService` file descriptor on Android.
+/// Локальный прокси на loopback, через который приложение докачивает наши наборы
+/// правил. Приложение исключено из своего же VPN (`addDisallowedApplication`), а
+/// системного прокси на Android нет, поэтому без этого входа у запроса нет пути
+/// в туннель — и сервер отдал бы 404 (он пускает только наши выходные IP).
+pub const RULESET_PROXY_PORT: u16 = 2081;
+
 fn android_tweaks(mut config: Value) -> Value {
     if let Some(inbounds) = config.get_mut("inbounds").and_then(Value::as_array_mut) {
         inbounds.retain(|inbound| inbound.get("tag").and_then(Value::as_str) != Some("mixed-in"));
+        // Вход только для обновления наборов: слушает loopback, наружу не смотрит.
+        if !inbounds
+            .iter()
+            .any(|inbound| inbound.get("tag").and_then(Value::as_str) == Some("ruleset-in"))
+        {
+            // `mixed` вместо `socks`: reqwest собран без фичи `socks`, а HTTP-CONNECT
+            // он умеет из коробки. Слушает только loopback.
+            inbounds.push(json!({
+                "type": "mixed",
+                "tag": "ruleset-in",
+                "listen": "127.0.0.1",
+                "listen_port": RULESET_PROXY_PORT,
+            }));
+        }
         for inbound in inbounds.iter_mut() {
             if inbound.get("type").and_then(Value::as_str) == Some("tun") {
                 inbound["stack"] = json!("gvisor");
@@ -267,10 +295,19 @@ fn prepare_rule_sets_json(
         .build()
         .map_err(|error| format!("tokio: {error}"))?;
     let max_age = Duration::from_secs(max_age_seconds.max(0) as u64);
+    let sub_id = routing
+        .subscription_urls
+        .iter()
+        .find_map(|url| protogrid_core::ruleset::sub_id_from_url(url));
+    // Наши наборы качаются только через локальный SOCKS ядра (`ruleset-in`):
+    // так запрос уходит в туннель, а не с домашнего адреса.
+    let local_proxy = routing.local_proxy.trim();
     let prepared = runtime.block_on(protogrid_core::ruleset::prepare(
         &sources,
         ruleset_dir,
         max_age,
+        sub_id.as_deref(),
+        (!local_proxy.is_empty()).then_some(local_proxy),
     ));
     errors.extend(prepared.errors);
     Ok(json!({
@@ -481,6 +518,13 @@ mod tests {
         let config: Value = serde_json::from_str(&config).unwrap();
         let inbounds = config["inbounds"].as_array().unwrap();
         assert!(inbounds.iter().all(|inbound| inbound["tag"] != "mixed-in"));
+        let ruleset = inbounds
+            .iter()
+            .find(|inbound| inbound["tag"] == "ruleset-in")
+            .expect("вход для докачки наборов");
+        assert_eq!(ruleset["type"], "mixed");
+        assert_eq!(ruleset["listen"], "127.0.0.1");
+        assert_eq!(ruleset["listen_port"], RULESET_PROXY_PORT);
         let tun = inbounds
             .iter()
             .find(|inbound| inbound["type"] == "tun")

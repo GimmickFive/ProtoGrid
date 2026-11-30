@@ -26,6 +26,11 @@ for file in assets/rulesets/geoip-ru.srs assets/rulesets/geosite-category-ru.srs
     fi
 done
 
+if [[ ! -f assets/rulesets/geosite-rkn-ru.srs ]]; then
+    echo "!! assets/rulesets/geosite-rkn-ru.srs отсутствует: правило «Заблокированные в РФ»" >&2
+    echo "!! будет пропускаться. Подложить: bash scripts/fetch-rulesets.sh" >&2
+fi
+
 echo "==> release build"
 cargo build --release -p protogrid-desktop --target x86_64-pc-windows-gnu
 
@@ -68,8 +73,6 @@ files = [
     "protogrid-core.exe",
     "protogrid-core-lite.exe",
     "wintun.dll",
-    "rulesets/geoip-ru.srs",
-    "rulesets/geosite-category-ru.srs",
     "reset-tun.bat",
     "reset-tun.ps1",
     "LICENSE.txt",
@@ -78,6 +81,10 @@ files = [
     "licenses/wintun-GPL-2.0.txt",
     "portable.txt",
 ]
+# Наборы правил берём все, что лежат в stage: список растёт (РКН, реклама).
+files += sorted(
+    f"rulesets/{path.name}" for path in (src / "rulesets").glob("*.srs")
+)
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for name in files:
         path = src / name
@@ -88,8 +95,9 @@ PY
 
 # Keep an existing data/ directory: it holds the portable profile and logs.
 mkdir -p "$PORTABLE/licenses" "$PORTABLE/rulesets"
-for name in geoip-ru.srs geosite-category-ru.srs; do
-    if ! cp -f "$STAGE/rulesets/$name" "$PORTABLE/rulesets/$name" 2>/dev/null; then
+for path in "$STAGE"/rulesets/*.srs; do
+    name="$(basename "$path")"
+    if ! cp -f "$path" "$PORTABLE/rulesets/$name" 2>/dev/null; then
         echo "note: $PORTABLE/rulesets/$name is in use; archive is up to date" >&2
     fi
 done

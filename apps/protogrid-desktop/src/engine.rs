@@ -4146,6 +4146,16 @@ fn split_route_bytes(
     )
 }
 
+/// Наши наборы правил обновляются только через туннель: прямой запрос с
+/// домашнего адреса виден провайдеру (SNI, размер, регулярность).
+const RULESET_REFRESH_SECS: u64 = 6 * 3600;
+const RULESET_FIRST_REFRESH_SECS: u64 = 20;
+
+/// Локальный прокси поднятого ядра — единственный маршрут для обновления наборов.
+fn ruleset_proxy_url(settings: &Settings) -> Option<String> {
+    (settings.mixed_port > 0).then(|| format!("http://127.0.0.1:{}", settings.mixed_port))
+}
+
 fn spawn_traffic_monitor(inner: Arc<Mutex<Inner>>, ctx: egui::Context, run_id: u64) {
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
@@ -4169,8 +4179,70 @@ fn spawn_traffic_monitor(inner: Arc<Mutex<Inner>>, ctx: egui::Context, run_id: u
         // frame: a window hidden in the tray must not freeze the history.
         let mut totals = TrafficTotals::default();
         let mut last_totals_at: Option<Instant> = None;
+        let mut next_ruleset_refresh =
+            Instant::now() + Duration::from_secs(RULESET_FIRST_REFRESH_SECS);
         loop {
             tokio::time::sleep(Duration::from_millis(1000)).await;
+            if Instant::now() >= next_ruleset_refresh {
+                next_ruleset_refresh = Instant::now() + Duration::from_secs(RULESET_REFRESH_SECS);
+                let target = {
+                    let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+                        None
+                    } else {
+                        ruleset_proxy_url(&guard.config.settings).map(|proxy| {
+                            let sub_id = guard
+                                .config
+                                .subscriptions
+                                .iter()
+                                .find_map(|sub| ruleset::sub_id_from_url(&sub.url));
+                            (
+                                guard.data_dir.join("rulesets"),
+                                guard.config.rules.clone(),
+                                proxy,
+                                sub_id,
+                            )
+                        })
+                    }
+                };
+                if let Some((dir, rules, proxy, sub_id)) = target {
+                    let inner = inner.clone();
+                    let ctx = ctx.clone();
+                    tokio::spawn(async move {
+                        let sources = ruleset::sources(&rules);
+                        if sources.is_empty() {
+                            return;
+                        }
+                        let prepared = ruleset::prepare(
+                            &sources,
+                            &dir,
+                            Duration::from_secs(7 * 24 * 3600),
+                            sub_id.as_deref(),
+                            Some(&proxy),
+                        )
+                        .await;
+                        for error in &prepared.errors {
+                            push_log(
+                                &inner,
+                                &ctx,
+                                "app",
+                                Some("warn"),
+                                format!("Набор правил: {error}"),
+                            );
+                        }
+                        if prepared.downloaded > 0 {
+                            push_log(
+                                &inner,
+                                &ctx,
+                                "app",
+                                Some("info"),
+                                "Набор правил обновлён через туннель (применится при перезапуске)"
+                                    .to_string(),
+                            );
+                        }
+                    });
+                }
+            }
             let snapshot = {
                 let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.run_id != run_id || guard.status != ConnStatus::Connected {
@@ -5084,8 +5156,21 @@ async fn connect_core(
     if settings.core.is_singbox_like() {
         let sources = ruleset::sources(&config.rules);
         if !sources.is_empty() {
-            let prepared =
-                ruleset::prepare(&sources, &ruleset_dir, Duration::from_secs(7 * 24 * 3600)).await;
+            // Наши наборы отдаются только по id подписки (иначе 404).
+            let sub_id = config
+                .subscriptions
+                .iter()
+                .find_map(|sub| ruleset::sub_id_from_url(&sub.url));
+            // Наши наборы качаются только через туннель, а на старте его ещё
+            // нет: работает вшитая копия, свежую докачает монитор после подключения.
+            let prepared = ruleset::prepare(
+                &sources,
+                &ruleset_dir,
+                Duration::from_secs(7 * 24 * 3600),
+                sub_id.as_deref(),
+                None,
+            )
+            .await;
             for error in &prepared.errors {
                 push_log(
                     inner,

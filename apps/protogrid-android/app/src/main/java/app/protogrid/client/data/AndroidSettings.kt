@@ -92,6 +92,11 @@ data class TrafficRule(
     }
 }
 
+/// Должен совпадать с `protogrid_mobile::RULESET_PROXY_PORT`: локальный SOCKS
+/// ядра, через который приложение докачивает наборы правил (само приложение
+/// исключено из своего VPN, поэтому другого пути в туннель нет).
+const val RULESET_PROXY_PORT = 2081
+
 /**
  * Android-only settings that sit next to the shared ProtoGrid-core config:
  * VpnService per-app lists and the traffic routing preset.
@@ -237,7 +242,9 @@ class AndroidSettings(context: Context) {
         customRules.forEach { put(it.toJson()) }
     }.toString()
 
-    fun routingJson(): String = JSONObject().apply {
+    /// `localProxy` нужен только для докачки наборов правил: приложение исключено
+    /// из своего VPN, поэтому единственный путь в туннель — локальный SOCKS ядра.
+    fun routingJson(localProxy: String = ""): String = JSONObject().apply {
         put("preset", trafficPreset.id)
         put("final_action", finalAction.id)
         put("rule_set_dir", rulesetDir.absolutePath)
@@ -245,6 +252,13 @@ class AndroidSettings(context: Context) {
         put("auto_select", autoSelect)
         put("auto_select_interval_secs", autoSelectIntervalSeconds)
         put("auto_select_tolerance_ms", autoSelectToleranceMs)
+        // id подписки нужен, чтобы скачать наши наборы правил (без него — 404).
+        put("local_proxy", localProxy)
+        put("subscription_urls", JSONArray().apply {
+            ProfileStore(appContext).subscriptions().forEach { subscription ->
+                if (subscription.url.isNotBlank()) put(subscription.url)
+            }
+        })
     }.toString()
 
     fun perAppSummary(): String = when (perAppMode) {

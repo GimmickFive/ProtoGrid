@@ -6,7 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val versionNameEnv = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.8.0"
+val versionNameEnv = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.9.0"
 val versionCodeEnv = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
 // Release builds are arm64-only. For an x86_64 emulator run:
@@ -26,6 +26,18 @@ val releaseKeyPassword = System.getenv("PROTOGRID_KEY_PASSWORD")
 // to the debug certificate, otherwise the next build gets a different key and
 // in-place updates stop working.
 val requireReleaseKey = System.getenv("PROTOGRID_REQUIRE_RELEASE_KEY") == "1"
+
+// Список РКН (~12 МБ) вшиваем только в full-сборку: он в git не хранится и
+// подкладывается `scripts/fetch-rulesets.sh`. Lite его не содержит и докачивает
+// через туннель после первого подключения.
+val rknRulesetFile = rootProject.file("../../assets/rulesets/geosite-rkn-ru.srs")
+val rknAssetsDir = layout.buildDirectory.dir("generated/rkn-assets")
+
+val stageRknRuleset = tasks.register<Copy>("stageRknRuleset") {
+    onlyIf { rknRulesetFile.isFile }
+    from(rknRulesetFile.parentFile) { include(rknRulesetFile.name) }
+    into(rknAssetsDir.map { it.dir("rulesets") })
+}
 
 android {
     namespace = "app.protogrid.client"
@@ -48,6 +60,11 @@ android {
             versionNameSuffix = "-lite"
             buildConfigField("boolean", "LITE_CORE", "true")
         }
+    }
+
+    sourceSets.getByName("standard") {
+        // Провайдер разворачиваем в File сразу: так AGP не спорит о типах.
+        assets.srcDir(rknAssetsDir.get().asFile)
     }
 
     defaultConfig {
@@ -136,6 +153,8 @@ android {
         abortOnError = false
     }
 }
+
+tasks.named("preBuild").configure { dependsOn(stageRknRuleset) }
 
 dependencies {
     // The AAR is selected by flavor: the release script/CI builds both from

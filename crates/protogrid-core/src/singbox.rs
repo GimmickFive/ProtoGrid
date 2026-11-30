@@ -1122,6 +1122,63 @@ mod tests {
     }
 
     #[test]
+    fn rkn_rule_uses_our_rule_set_and_comes_before_ru_rules() {
+        let server = sample_server();
+        let dir = std::env::temp_dir().join(format!("protogrid-rkn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "geosite-rkn-ru.srs",
+            "geosite-category-ru.srs",
+            "geoip-ru.srs",
+            "geosite-category-ads-all.srs",
+        ] {
+            std::fs::write(dir.join(name), b"rule-set").unwrap();
+        }
+        let config = build_config(
+            &[server],
+            "srv-1",
+            &Settings::default(),
+            &default_rules(),
+            Some("1.14.4"),
+            Some(&dir),
+        )
+        .unwrap();
+        let sets = config["route"]["rule_set"].as_array().unwrap();
+        let rkn = sets
+            .iter()
+            .find(|set| set["tag"] == "geosite-rkn-ru")
+            .expect("набор РКН должен попасть в route.rule_set");
+        assert_eq!(rkn["type"], "local");
+        assert_eq!(rkn["format"], "binary");
+        assert!(rkn["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("geosite-rkn-ru.srs"));
+        let rules = config["route"]["rules"].as_array().unwrap();
+        let rkn_rule = rules
+            .iter()
+            .position(|rule| {
+                rule["rule_set"]
+                    .as_array()
+                    .is_some_and(|tags| tags.iter().any(|tag| tag == "geosite-rkn-ru"))
+            })
+            .expect("правило РКН");
+        let ru_rule = rules
+            .iter()
+            .position(|rule| {
+                rule["rule_set"]
+                    .as_array()
+                    .is_some_and(|tags| tags.iter().any(|tag| tag == "geosite-category-ru"))
+            })
+            .expect("правило category-ru");
+        assert!(
+            rkn_rule < ru_rule,
+            "РКН должен проверяться раньше RU-правил"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn xhttp_requires_core_capability() {
         let mut server = sample_server();
         server.transport = Transport::Xhttp;
