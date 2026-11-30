@@ -7,6 +7,23 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.8.0] — 2026-11-30
+
+### Добавлено
+
+- **Метаданные подписок.** Десктоп и Android показывают описание провайдера,
+  анонс, ссылки на поддержку и личный кабинет. Читаются `profile-title`,
+  `profile-description`, `announce`, `support-url`, `profile-web-page-url` и
+  `content-disposition`, включая `base64:` / `rwEncodeBase64:` и inline-строки
+  `#profile-title:` / `#announce:` для статических хостингов. Если имя не
+  задано, подписка называется по `profile-title`.
+
+### Изменено
+
+- **Имя подписки по умолчанию.** При добавлении берётся `profile-title`, затем
+  хост URL. Имя, введённое пользователем, не перезаписывается. Уже добавленные
+  подписки подтянут описание и ссылки после ближайшего обновления.
+
 ## [0.7.2] — 2026-11-30
 
 ### Добавлено
@@ -649,7 +666,8 @@
 - Журнал дублировал префикс ядра в каждой строке.
 - Портативный профиль больше не попадает в zip-архив.
 
-[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.2...dev
+[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.8.0...dev
+[0.8.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/GimmickFive/ProtoGrid/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.6.1...v0.7.0
