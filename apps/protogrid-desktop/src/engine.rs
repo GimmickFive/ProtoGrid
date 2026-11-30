@@ -1531,6 +1531,17 @@ impl Engine {
         });
     }
 
+    /// Open a provider link (support page, account page) in the system browser.
+    pub fn open_url(&self, url: String) {
+        let url = url.trim();
+        if url.is_empty() {
+            return;
+        }
+        if let Err(error) = updates::open_url(url) {
+            push_toast(&self.inner, &self.ctx, error, ToastKind::Error);
+        }
+    }
+
     pub fn open_release_page(&self) {
         let url = self
             .lock()
@@ -2089,13 +2100,17 @@ impl Engine {
                         guard.config.subscriptions.push(Subscription {
                             id: id.clone(),
                             name: if name.trim().is_empty() {
-                                url.trim()
-                                    .trim_start_matches("https://")
-                                    .trim_start_matches("http://")
-                                    .split('/')
-                                    .next()
-                                    .unwrap_or("Подписка")
-                                    .to_string()
+                                if fetched.metadata.title.trim().is_empty() {
+                                    url.trim()
+                                        .trim_start_matches("https://")
+                                        .trim_start_matches("http://")
+                                        .split('/')
+                                        .next()
+                                        .unwrap_or("Подписка")
+                                        .to_string()
+                                } else {
+                                    fetched.metadata.title.trim().to_string()
+                                }
                             } else {
                                 name.trim().to_string()
                             },
@@ -2104,6 +2119,7 @@ impl Engine {
                             last_updated: Some(now_secs()),
                             userinfo: fetched.userinfo,
                             last_error: None,
+                            metadata: fetched.metadata,
                         });
                         for mut server in fetched.servers {
                             server.subscription_id = Some(id.clone());
@@ -3442,6 +3458,7 @@ async fn refresh_subscription_inner(
             .ok_or_else(|| "подписка не найдена".to_string())?;
         guard.config.subscriptions[index].last_updated = Some(now_secs());
         guard.config.subscriptions[index].userinfo = fetched.userinfo;
+        guard.config.subscriptions[index].metadata = fetched.metadata;
         guard.config.subscriptions[index].last_error = None;
 
         let old_servers: Vec<Server> = guard
