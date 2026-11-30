@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.9.0",
+      "softwareVersion": "0.10.0",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,16 +157,17 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.9.0</p>
-            <h3>Релиз: свои наборы правил и список РКН</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.10.0</p>
+            <h3>Релиз: клиенты сами перечитывают подписку</h3>
             <p>
-              Пять наборов правил — список заблокированных в РФ доменов,
-              <code>category-ru</code>, реклама, <code>geoip ru</code> и диапазоны
-              Cloudflare — раздаются с нашего хоста и обновляются только через
-              туннель. GitHub из РФ недоступен, поэтому раньше обновление баз
-              фактически не работало. Каждый набор доступен по тегу для
-              собственных правил. Android докачивает базы через туннель, а в
-              полной сборке список РКН уже внутри.
+              Раньше подписка обновлялась только при запуске приложения, а
+              фейловер переключал лишь между уже сохранёнными серверами:
+              переезд узла на другой адрес выглядел как «все узлы мертвы».
+              Теперь свежесть подписок проверяется и во время работы, а когда
+              запасных узлов не осталось, клиент перечитывает подписку, снимает
+              метку «упал» с новых и изменённых серверов и проходит ротацию
+              заново. На Android появился фейловер: проба туннеля каждые 6
+              секунд и переключение на следующий сервер с уведомлением.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
