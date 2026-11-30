@@ -1202,16 +1202,15 @@ impl AppConfig {
 /// уходят в прокси раньше geoip/geosite-правил.
 const CLOUDFLARE_CIDRS: &str = "173.245.48.0/20, 103.21.244.0/22, 103.22.200.0/22, 103.31.4.0/22, 141.101.64.0/18, 108.162.192.0/18, 190.93.240.0/20, 188.114.96.0/20, 197.234.240.0/22, 198.41.128.0/17, 162.158.0.0/15, 104.16.0.0/13, 104.24.0.0/14, 172.64.0.0/13, 131.0.72.0/22, 2400:cb00::/32, 2606:4700::/32, 2803:f800::/32, 2405:b500::/32, 2405:8100::/32, 2a06:98c0::/29, 2c0f:f248::/32";
 const CLOUDFLARE_RULE_ID: &str = "default-cloudflare";
-/// Домены зоны `.market` (маркетплейсы аккаунтов вроде `lzt.market`) живут на
-/// российских IP, поэтому `geoip ru` уводил их мимо прокси — а часть таких
-/// площадок с домашнего RU-адреса недоступна. Правило стоит до RU-правил.
+/// Правила `.market` и «маркетплейсы аккаунтов» жили в пресете до 0.10.1.
+/// Зона `.market` теперь внутри набора РКН (суффикс `market` в `domain_suffix`),
+/// а `lolz.*` и так в реестре — отдельные правила стали дублем. Константы
+/// оставлены только для миграции сохранённых профилей.
 const MARKET_RULE_ID: &str = "default-market-tld";
-const MARKET_DOMAIN_SUFFIX: &str = "market";
-/// Маркетплейсы аккаунтов на других зонах. Они есть в `category-ru` (значит,
-/// пресет отправлял их напрямую), а в реестре РКН — да, поэтому без явного
-/// правила не открываются с домашнего адреса.
 const ACCOUNT_MARKETS_RULE_ID: &str = "default-account-markets";
-const ACCOUNT_MARKETS: &str = "lzt.market, lolz.guru, lolz.live, lolz.su, lolz.sbs, lolz.market";
+/// Ids, которые надо выбросить из сохранённого профиля, чтобы он снова совпал
+/// с пресетом (см. `is_legacy_bypass`).
+const RETIRED_RULE_IDS: [&str; 2] = [MARKET_RULE_ID, ACCOUNT_MARKETS_RULE_ID];
 /// Реестр РКН (домены, заблокированные в РФ). Публичной geosite-категории под
 /// него нет, набор собираем сами: см. `ruleset::CUSTOM_SOURCES`. Правило стоит
 /// до RU-правил, чтобы заблокированное не уходило в DIRECT по `geoip ru`.
@@ -1256,24 +1255,9 @@ pub fn default_rules() -> Vec<RoutingRule> {
             kind: RuleKind::IpCidr,
             value: CLOUDFLARE_CIDRS.into(),
         },
-        // Домены `.market` (маркетплейсы аккаунтов) держат российские IP, из-за
-        // чего `geoip ru` отправлял их напрямую. Ставим до RU-правил.
-        RoutingRule {
-            id: MARKET_RULE_ID.into(),
-            name: "Домены .market через прокси".into(),
-            enabled: true,
-            action: RuleAction::Proxy,
-            kind: RuleKind::DomainSuffix,
-            value: MARKET_DOMAIN_SUFFIX.into(),
-        },
-        RoutingRule {
-            id: ACCOUNT_MARKETS_RULE_ID.into(),
-            name: "Маркетплейсы аккаунтов".into(),
-            enabled: true,
-            action: RuleAction::Proxy,
-            kind: RuleKind::DomainSuffix,
-            value: ACCOUNT_MARKETS.into(),
-        },
+        // Маркетплейсы аккаунтов (`lzt.market`, `lolz.*`) отдельными правилами
+        // больше не нужны: зона `.market` и реестровые домены приходят одним
+        // набором РКН ниже.
         // Набор скачивается отдельно (~12 МБ, обновление раз в неделю). Если он
         // ещё не загружен, sing-box просто пропускает правило, Xray — тоже
         // (см. `ruleset::is_custom_geosite`), так что пресет остаётся рабочим.
@@ -1401,21 +1385,25 @@ fn disable_process_rules(rules: &mut [RoutingRule]) {
 }
 
 /// The bypass ruleset as shipped by older builds: a stored profile may lack any
-/// subset of rules added later (Cloudflare, `.market`, account markets) and still
-/// has to be upgraded instead of turning into a custom one. 0.4.4 also had a
-/// forced-proxy rule that is now removed.
+/// subset of rules added later (Cloudflare, the RKN set, the ruleset host) and
+/// still has to be upgraded instead of turning into a custom one. 0.4.4 also had
+/// a forced-proxy rule, and 0.10.1 dropped the separate `.market` rules — both
+/// are removed before the comparison, otherwise an untouched profile would stop
+/// matching the preset and silently become "Свой профиль".
 fn is_legacy_bypass(rules: &[RoutingRule]) -> bool {
-    const OPTIONAL_RULES: [&str; 5] = [
-        CLOUDFLARE_RULE_ID,
-        MARKET_RULE_ID,
-        ACCOUNT_MARKETS_RULE_ID,
-        RKN_RULE_ID,
-        RULESET_HOST_RULE_ID,
-    ];
+    const OPTIONAL_RULES: [&str; 3] = [CLOUDFLARE_RULE_ID, RKN_RULE_ID, RULESET_HOST_RULE_ID];
+    let rules: Vec<RoutingRule> = rules
+        .iter()
+        .filter(|rule| !RETIRED_RULE_IDS.contains(&rule.id.as_str()))
+        .cloned()
+        .collect();
+    let rules = rules.as_slice();
     let canonical = default_rules();
     // Bit 0 — старый forced-proxy, бит 1 — без process-правил, дальше — по
     // одному биту на каждое необязательное правило.
-    for mask in 1u8..(1 << (OPTIONAL_RULES.len() + 2)) {
+    // mask 0 — ровно текущий пресет: профиль мог получить лишние правила
+    // (устаревшие `.market` из 0.10.0), которые выше уже выброшены.
+    for mask in 0u8..(1 << (OPTIONAL_RULES.len() + 2)) {
         let include_forced = mask & 1 != 0;
         let drop_process = mask & 2 != 0;
         let mut variant: Vec<RoutingRule> = canonical
@@ -1554,89 +1542,80 @@ mod tests {
     }
 
     #[test]
-    fn market_rule_sits_before_ru_rules() {
+    fn market_zone_is_covered_by_the_rkn_set() {
+        // Зона `.market` и маркетплейсы аккаунтов переехали в набор РКН
+        // (суффикс `market` в его `domain_suffix`), отдельных правил нет.
         let rules = default_rules();
-        let market = rules
+        for retired in RETIRED_RULE_IDS {
+            assert!(
+                !rules.iter().any(|rule| rule.id == retired),
+                "правило {retired} должно быть убрано из пресета"
+            );
+        }
+        let rkn = rules
             .iter()
-            .position(|rule| rule.id == MARKET_RULE_ID)
-            .expect("в пресете должно быть правило для .market");
-        let ru = rules
+            .find(|rule| rule.id == RKN_RULE_ID)
+            .expect("правило набора РКН");
+        // Набор РКН стоит до RU-правил, иначе `geoip ru` уведёт заблокированное
+        // (и `.market`) напрямую.
+        let rkn_pos = rules
+            .iter()
+            .position(|rule| rule.id == RKN_RULE_ID)
+            .unwrap();
+        let ru_pos = rules
             .iter()
             .position(|rule| rule.id == "default-ru-geoip")
             .expect("GeoIP ru");
-        assert!(market < ru, ".market должен проверяться раньше RU-правил");
-        assert_eq!(rules[market].action, RuleAction::Proxy);
-        assert_eq!(rules[market].kind, RuleKind::DomainSuffix);
-        assert_eq!(rules[market].value, "market");
-        assert!(rules[market].enabled);
+        assert!(rkn_pos < ru_pos);
+        assert_eq!(rkn.kind, RuleKind::Geosite);
+        assert_eq!(rkn.value, RKN_RULE_TAG);
     }
 
     #[test]
-    fn previous_bypass_profile_gains_market_rule() {
+    fn profile_with_retired_market_rules_upgrades_to_bypass() {
+        // Профиль 0.10.0: те же правила плюс два теперь устаревших. Пользователь
+        // их не трогал, поэтому пресет должен обновиться, а не стать «Своим».
         let mut config = AppConfig::default();
-        config.rules.retain(|rule| rule.id != MARKET_RULE_ID);
+        let cloudflare = config
+            .rules
+            .iter()
+            .position(|rule| rule.id == CLOUDFLARE_RULE_ID)
+            .expect("Cloudflare");
+        let retired = vec![
+            RoutingRule {
+                id: MARKET_RULE_ID.into(),
+                name: "Домены .market через прокси".into(),
+                enabled: true,
+                action: RuleAction::Proxy,
+                kind: RuleKind::DomainSuffix,
+                value: "market".into(),
+            },
+            RoutingRule {
+                id: ACCOUNT_MARKETS_RULE_ID.into(),
+                name: "Маркетплейсы аккаунтов".into(),
+                enabled: true,
+                action: RuleAction::Proxy,
+                kind: RuleKind::DomainSuffix,
+                value: "lzt.market, lolz.guru, lolz.live, lolz.su, lolz.sbs, lolz.market".into(),
+            },
+        ];
+        for (offset, rule) in retired.into_iter().enumerate() {
+            config.rules.insert(cloudflare + 1 + offset, rule);
+        }
         config.settings.routing_preset = Some(RoutingPreset::Bypass);
         config.normalize();
         assert_eq!(
             config.settings.routing_preset,
             Some(RoutingPreset::Bypass),
-            "прошлый пресет должен обновиться, а не стать custom"
+            "старый пресет должен обновиться, а не стать custom"
         );
-        assert!(config.rules.iter().any(|rule| rule.id == MARKET_RULE_ID));
-    }
-
-    #[test]
-    fn account_markets_rule_sits_before_ru_rules() {
-        let rules = default_rules();
-        let accounts = rules
-            .iter()
-            .position(|rule| rule.id == ACCOUNT_MARKETS_RULE_ID)
-            .expect("в пресете должно быть правило маркетплейсов аккаунтов");
-        let ru = rules
-            .iter()
-            .position(|rule| rule.id == "default-ru-geosite")
-            .expect("GeoSite category-ru");
-        assert!(
-            accounts < ru,
-            "маркетплейсы должны проверяться раньше category-ru"
-        );
-        assert_eq!(rules[accounts].action, RuleAction::Proxy);
-        assert_eq!(rules[accounts].kind, RuleKind::DomainSuffix);
-        for domain in [
-            "lzt.market",
-            "lolz.guru",
-            "lolz.live",
-            "lolz.su",
-            "lolz.sbs",
-        ] {
+        for retired in RETIRED_RULE_IDS {
             assert!(
-                rules[accounts]
-                    .value
-                    .split(',')
-                    .map(str::trim)
-                    .any(|value| value == domain),
-                "{domain} должен быть в правиле маркетплейсов"
+                !config.rules.iter().any(|rule| rule.id == retired),
+                "правило {retired} должно исчезнуть после миграции"
             );
         }
-    }
-
-    #[test]
-    fn previous_bypass_profile_gains_account_markets_rule() {
-        let mut config = AppConfig::default();
-        config
-            .rules
-            .retain(|rule| rule.id != ACCOUNT_MARKETS_RULE_ID);
-        config.settings.routing_preset = Some(RoutingPreset::Bypass);
-        config.normalize();
-        assert_eq!(
-            config.settings.routing_preset,
-            Some(RoutingPreset::Bypass),
-            "пресет без нового правила должен обновиться"
-        );
-        assert!(config
-            .rules
-            .iter()
-            .any(|rule| rule.id == ACCOUNT_MARKETS_RULE_ID));
+        assert_eq!(config.rules.len(), default_rules().len());
     }
 
     #[test]
