@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.7.1",
+      "softwareVersion": "0.7.2",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,14 +157,14 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.7.1</p>
-            <h3>Патч: флаги по стране выхода</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.7.2</p>
+            <h3>Патч: понятные задержки и меньше фоновых запросов</h3>
             <p>
-              Если имя сервера задаёт маршрут, например <code>RU→DE</code>,
-              флаг и код страны теперь берутся из страны после стрелки, а не из
-              геолокации входного адреса. Подписки с общим доменом вроде
-              <code>gtw-de.dlspeed.ru</code> больше не показывают флаг входной
-              страны.
+              Пустая ячейка <code>RTT</code>/<code>TTFB</code> теперь объясняет
+              причину: TUN, UDP без TCP-порта, DNS, таймаут или ошибка
+              прокси/Clash API. Watchdog авто-фейловера делает один запрос
+              вместо трёх, а неудачная геолокация сервера кэшируется на 3 часа
+              и не повторяется при каждом запуске.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

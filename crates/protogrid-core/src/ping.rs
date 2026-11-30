@@ -104,9 +104,10 @@ pub async fn http_proxy_ttfb(http_port: u16, url: &str, timeout_ms: u64) -> Resu
     median(samples).ok_or_else(|| last_error.unwrap_or_else(|| "нет ответа".into()))
 }
 
-/// One-shot probe used right after a core start. The three-sample median is
-/// right for the latency column, but three timeouts (3 × 9 s) make a failed
-/// switch feel frozen; the watchdog already retries on its own interval.
+/// One-shot probe for the post-connect check and the health watchdog. The
+/// three-sample median is right for the latency column, but three timeouts
+/// make a failed switch feel frozen, and a watchdog that retries on its own
+/// interval does not need to triple the traffic to the test URL every tick.
 pub async fn http_proxy_probe(http_port: u16, url: &str, timeout_ms: u64) -> Result<u32, String> {
     http_proxy_once(http_port, url, timeout_ms).await
 }
