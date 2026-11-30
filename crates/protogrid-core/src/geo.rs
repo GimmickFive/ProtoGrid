@@ -12,6 +12,20 @@ use serde_json::Value;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// How long a failed country lookup is remembered. Without this a blocked or
+/// rate-limited provider turns every launch and subscription refresh into the
+/// same burst of requests, because a missing country looks like "never tried".
+pub const NEGATIVE_TTL_SECS: i64 = 3 * 3600;
+
+/// Normalized key for the negative cache. Host names are case-insensitive and
+/// IPv6 literals may arrive in brackets.
+pub fn cache_key(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
 /// Resolves the ISO 3166-1 alpha-2 country code for a server address.
 ///
 /// Accepts an IP literal or a host name. Private and local addresses are
@@ -158,6 +172,12 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_key_normalizes_hosts() {
+        assert_eq!(cache_key(" Example.COM "), "example.com");
+        assert_eq!(cache_key("[2A00:1450::1]"), "2a00:1450::1");
+    }
 
     #[test]
     fn normalizes_codes() {
