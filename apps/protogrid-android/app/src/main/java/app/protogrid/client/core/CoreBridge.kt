@@ -41,8 +41,8 @@ object CoreBridge {
      * every refresh so the provider does not count a new device each time.
      *
      * Returns `{ "servers": [...], "errors": [...], "userinfo": {...} | null,
-     * "display_url": "..." }` or `{ "error": "..." }`. Blocks for up to 30 s,
-     * so call it from a background dispatcher.
+     * "metadata": {...}, "display_url": "..." }` or `{ "error": "..." }`.
+     * Blocks for up to 30 s, so call it from a background dispatcher.
      */
     @JvmStatic
     external fun fetchSubscription(url: String, hwid: String): String

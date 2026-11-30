@@ -27,6 +27,11 @@ data class ImportResult(
 data class SubscriptionInfo(
     val id: String,
     val name: String,
+    val title: String,
+    val description: String,
+    val announce: String,
+    val supportUrl: String,
+    val webPageUrl: String,
     val url: String,
     val displayUrl: String,
     val autoUpdate: Boolean,
@@ -162,12 +167,18 @@ class ProfileStore(context: Context) {
                 val id = item.optString("id")
                 if (id.isBlank()) continue
                 val userinfo = item.optJSONObject("userinfo")
+                val metadata = item.optJSONObject("metadata")
                 add(
                     SubscriptionInfo(
                         id = id,
                         name = item.optString("name").ifBlank {
                             item.optString("display_url").ifBlank { "Подписка" }
                         },
+                        title = metadata?.optString("title").orEmpty(),
+                        description = metadata?.optString("description").orEmpty(),
+                        announce = metadata?.optString("announce").orEmpty(),
+                        supportUrl = metadata?.optString("support_url").orEmpty(),
+                        webPageUrl = metadata?.optString("web_page_url").orEmpty(),
                         url = item.optString("url"),
                         displayUrl = item.optString("display_url").ifBlank {
                             displayUrl(item.optString("url"))
@@ -209,11 +220,12 @@ class ProfileStore(context: Context) {
         val id = UUID.randomUUID().toString()
         val added = insertSubscriptionServers(fetched.servers, id, previous = null)
         val display = fetched.displayUrl.ifBlank { displayUrl(url) }
+        val providerTitle = fetched.metadata?.optString("title")?.trim().orEmpty()
         val subscriptions = storedSubscriptions()
         subscriptions.put(
             JSONObject().apply {
                 put("id", id)
-                put("name", name.trim().ifBlank { defaultName(display) })
+                put("name", name.trim().ifBlank { providerTitle.ifBlank { defaultName(display) } })
                 put("url", url)
                 put("display_url", display)
                 put("auto_update", true)
@@ -223,6 +235,7 @@ class ProfileStore(context: Context) {
                 put("connect_on_open", false)
                 put("last_updated", nowSeconds())
                 fetched.userinfo?.let { put("userinfo", it) }
+                fetched.metadata?.let { put("metadata", it) }
             },
         )
         saveSubscriptions(subscriptions)
@@ -262,6 +275,11 @@ class ProfileStore(context: Context) {
         record.put("last_updated", nowSeconds())
         record.remove("last_error")
         if (fetched.userinfo != null) record.put("userinfo", fetched.userinfo)
+        if (fetched.metadata != null) {
+            record.put("metadata", fetched.metadata)
+        } else {
+            record.remove("metadata")
+        }
         subscriptions.put(index, record)
         saveSubscriptions(subscriptions)
         ensureActive()
@@ -362,6 +380,7 @@ class ProfileStore(context: Context) {
         val servers: JSONArray,
         val errors: List<String>,
         val userinfo: JSONObject?,
+        val metadata: JSONObject?,
         val displayUrl: String,
     )
 
@@ -406,6 +425,7 @@ class ProfileStore(context: Context) {
             servers = servers,
             errors = errors,
             userinfo = parsed.optJSONObject("userinfo"),
+            metadata = parsed.optJSONObject("metadata"),
             displayUrl = parsed.optString("display_url"),
         )
     }

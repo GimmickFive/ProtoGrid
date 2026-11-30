@@ -296,6 +296,7 @@ fn fetch_subscription_json(url: &str, hwid: &str) -> Result<String, String> {
         "servers": fetched.servers,
         "errors": fetched.errors,
         "userinfo": fetched.userinfo,
+        "metadata": fetched.metadata,
         "display_url": protogrid_core::subscription::display_url(url),
     })
     .to_string())

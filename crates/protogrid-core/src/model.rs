@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::subscription::SubUserInfo;
+use crate::subscription::{SubUserInfo, SubscriptionMeta};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -624,6 +624,9 @@ pub struct Subscription {
     pub last_updated: Option<i64>,
     pub userinfo: Option<SubUserInfo>,
     pub last_error: Option<String>,
+    /// Provider title, description, announcement and links. Older configs get
+    /// an empty value through `#[serde(default)]`.
+    pub metadata: SubscriptionMeta,
 }
 
 impl Default for Subscription {
@@ -636,6 +639,7 @@ impl Default for Subscription {
             last_updated: None,
             userinfo: None,
             last_error: None,
+            metadata: SubscriptionMeta::default(),
         }
     }
 }
