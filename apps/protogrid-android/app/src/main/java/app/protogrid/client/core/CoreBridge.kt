@@ -43,9 +43,14 @@ object CoreBridge {
      * Returns `{ "servers": [...], "errors": [...], "userinfo": {...} | null,
      * "metadata": {...}, "display_url": "..." }` or `{ "error": "..." }`.
      * Blocks for up to 30 s, so call it from a background dispatcher.
+     *
+     * `proxy` is an empty string or an HTTP proxy such as
+     * `http://127.0.0.1:2081`; the app passes the core's local mixed inbound
+     * while the tunnel is up so the request does not leave through the carrier
+     * directly.
      */
     @JvmStatic
-    external fun fetchSubscription(url: String, hwid: String): String
+    external fun fetchSubscription(url: String, hwid: String, proxy: String): String
 
     /**
      * Returns the effective rules of the selected preset as a JSON array.

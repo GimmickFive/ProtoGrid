@@ -139,6 +139,22 @@ fn android_tweaks(mut config: Value) -> Value {
             }
         }
     }
+    // Всё, что пришло на локальный вход, должно уходить в туннель, а не
+    // напрямую: иначе подписка с RU-доменом на мобильном операторе
+    // маршрутизируется мимо VPN и запрос падает.
+    if let Some(rules) = config
+        .pointer_mut("/route/rules")
+        .and_then(Value::as_array_mut)
+    {
+        let already = rules.iter().any(|rule| {
+            rule.get("inbound")
+                .and_then(Value::as_array)
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "ruleset-in"))
+        });
+        if !already {
+            rules.insert(0, json!({"inbound": ["ruleset-in"], "outbound": "proxy"}));
+        }
+    }
     config
 }
 
@@ -323,15 +339,17 @@ fn prepare_rule_sets_json(
     .to_string())
 }
 
-fn fetch_subscription_json(url: &str, hwid: &str) -> Result<String, String> {
+fn fetch_subscription_json(url: &str, hwid: &str, proxy: &str) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("tokio: {error}"))?;
     let hwid = hwid.trim();
     let hwid = (!hwid.is_empty()).then_some(hwid);
+    let proxy = proxy.trim();
+    let proxy = (!proxy.is_empty()).then_some(proxy);
     let fetched = runtime.block_on(protogrid_core::subscription::fetch_subscription_with_hwid(
-        url, hwid,
+        url, hwid, proxy,
     ))?;
     Ok(json!({
         "servers": fetched.servers,
@@ -380,13 +398,14 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_parseLinks<'loc
     new_string(&mut env, result)
 }
 
-/// Kotlin: `CoreBridge.fetchSubscription(url: String, hwid: String): String`
+/// Kotlin: `CoreBridge.fetchSubscription(url: String, hwid: String, proxy: String): String`
 #[no_mangle]
 pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_fetchSubscription<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     url: JString<'local>,
     hwid: JString<'local>,
+    proxy: JString<'local>,
 ) -> jstring {
     let url: String = match env.get_string(&url) {
         Ok(value) => value.into(),
@@ -396,8 +415,14 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_fetchSubscripti
         Ok(value) => value.into(),
         Err(_) => String::new(),
     };
-    let result = catch_unwind(AssertUnwindSafe(|| fetch_subscription_json(&url, &hwid)))
-        .unwrap_or_else(|_| Err("внутренняя ошибка загрузки подписки".into()));
+    let proxy: String = match env.get_string(&proxy) {
+        Ok(value) => value.into(),
+        Err(_) => String::new(),
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        fetch_subscription_json(&url, &hwid, &proxy)
+    }))
+    .unwrap_or_else(|_| Err("внутренняя ошибка загрузки подписки".into()));
     new_string(
         &mut env,
         match result {
@@ -529,6 +554,10 @@ mod tests {
         assert_eq!(ruleset["type"], "mixed");
         assert_eq!(ruleset["listen"], "127.0.0.1");
         assert_eq!(ruleset["listen_port"], RULESET_PROXY_PORT);
+        let rules = config["route"]["rules"].as_array().unwrap();
+        assert!(rules
+            .iter()
+            .any(|rule| { rule["inbound"][0] == "ruleset-in" && rule["outbound"] == "proxy" }));
         let tun = inbounds
             .iter()
             .find(|inbound| inbound["type"] == "tun")

@@ -3,6 +3,8 @@ package app.protogrid.client.data
 import android.content.Context
 import app.protogrid.client.BuildConfig
 import app.protogrid.client.core.CoreBridge
+import app.protogrid.client.vpn.VpnState
+import app.protogrid.client.vpn.VpnStatus
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -386,20 +388,49 @@ class ProfileStore(context: Context) {
 
     private var lastFetchError: String? = null
 
+    /**
+     * Android excludes ProtoGrid from its own VPN, so a direct subscription
+     * request goes through the carrier. On mobile networks the provider is
+     * often blocked; when the tunnel is up, fetch through the core's local
+     * mixed inbound instead. Fall back to direct if the proxy is unavailable
+     * (e.g. the tunnel is still starting).
+     */
+    private fun subscriptionProxy(): String {
+        val status = VpnState.status.value
+        return if (status == VpnStatus.Connected || status == VpnStatus.Connecting) {
+            "http://127.0.0.1:$RULESET_PROXY_PORT"
+        } else {
+            ""
+        }
+    }
+
+    private fun fetchSubscriptionRaw(url: String): JSONObject? {
+        val proxy = subscriptionProxy()
+        val attempts = if (proxy.isNotEmpty()) listOf(proxy, "") else listOf("")
+        var lastError: String? = null
+        for (candidate in attempts) {
+            val raw = runCatching { CoreBridge.fetchSubscription(url, hwid(), candidate) }
+                .getOrElse {
+                    lastError = it.message ?: "не удалось загрузить подписку"
+                    continue
+                }
+            val parsed = runCatching { JSONObject(raw) }.getOrElse {
+                lastError = it.message ?: "некорректный ответ подписки"
+                continue
+            }
+            parsed.optString("error").takeIf { it.isNotBlank() }?.let {
+                lastError = it
+                continue
+            }
+            return parsed
+        }
+        lastFetchError = lastError
+        return null
+    }
+
     private fun fetchSubscription(url: String): Fetched? {
         lastFetchError = null
-        val raw = runCatching { CoreBridge.fetchSubscription(url, hwid()) }.getOrElse {
-            lastFetchError = it.message ?: "не удалось загрузить подписку"
-            return null
-        }
-        val parsed = runCatching { JSONObject(raw) }.getOrElse {
-            lastFetchError = it.message ?: "некорректный ответ подписки"
-            return null
-        }
-        parsed.optString("error").takeIf { it.isNotBlank() }?.let {
-            lastFetchError = it
-            return null
-        }
+        val parsed = fetchSubscriptionRaw(url) ?: return null
         val rawServers = parsed.optJSONArray("servers") ?: JSONArray()
         val errors = buildList {
             parsed.optJSONArray("errors")?.let { array ->
