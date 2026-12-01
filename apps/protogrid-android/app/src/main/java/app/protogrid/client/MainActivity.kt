@@ -328,9 +328,6 @@ private fun ProtoGridApp(
         if (!vpnPermissionGranted) {
             add(AutonomyIssue("Разрешение VPN не выдано", AutonomyAction.VPN_PERMISSION))
         }
-        if (alwaysOnVpn == false) {
-            add(AutonomyIssue("«Всегда включённый VPN» выключен", AutonomyAction.VPN_SETTINGS))
-        }
         if (!autoStart) {
             add(AutonomyIssue("Автозапуск выключен", AutonomyAction.APP_SETTINGS))
         }
@@ -920,7 +917,7 @@ private fun ProtoGridApp(
                 showAutoStartHelp = false
                 rollbackAutoStart()
             },
-            title = { Text("Автозапуск") },
+            title = { Text("Запуск после перезагрузки") },
             text = {
                 Text(
                     "ProtoGrid будет поднимать VPN после перезагрузки. На Xiaomi/HyperOS, " +
@@ -1836,9 +1833,10 @@ private fun SettingsScreen(
                 SectionLabel("Постоянная работа")
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Android удерживает VPN сам, пока сервис показывает уведомление. " +
-                        "Чтобы туннель поднимался после перезагрузки, включите системный " +
-                        "«Всегда включённый VPN».",
+                    text = "Android держит VPN, пока сервис показывает уведомление. " +
+                        "После перезагрузки туннель поднимает «Запуск после перезагрузки». " +
+                        "Системный «Всегда включённый VPN» — необязательный дополнительный " +
+                        "уровень.",
                     color = Pg.faint,
                     fontFamily = Inter,
                     fontSize = 10.sp,
@@ -1856,7 +1854,7 @@ private fun SettingsScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Системный «Всегда включённый VPN» включён",
+                                text = "Системный «Всегда включённый VPN» включён (необязательно)",
                                 color = Pg.green,
                                 fontFamily = Inter,
                                 fontSize = 10.sp,
@@ -1865,18 +1863,16 @@ private fun SettingsScreen(
                     }
 
                     false -> Text(
-                        text = "«Всегда включённый VPN» выключен — после перезагрузки " +
-                            "туннель поднимет только автозапуск.",
-                        color = Pg.amber,
+                        text = "Системный «Всегда включённый VPN» не включён — это необязательно.",
+                        color = Pg.faint,
                         fontFamily = Inter,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
                     )
 
                     null -> Text(
-                        text = "Состояние не проверено: Android 12+ скрывает этот " +
-                            "переключатель от приложений. Откройте настройки VPN — " +
-                            "ProtoGrid запомнит ваш ответ.",
+                        text = "Системный «Всегда включённый VPN»: состояние скрыто Android " +
+                            "(необязательно).",
                         color = Pg.faint,
                         fontFamily = Inter,
                         fontSize = 10.sp,
@@ -1894,15 +1890,14 @@ private fun SettingsScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 GhostButton(
-                    text = "Открыть настройки VPN",
+                    text = "Настроить «Всегда включённый VPN»",
                     onClick = onOpenVpnSettings,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(14.dp))
                 SettingSwitch(
-                    title = "Автозапуск",
-                    subtitle = "Резервный запуск после перезагрузки, если системный " +
-                        "«Всегда включённый VPN» выключен",
+                    title = "Запуск после перезагрузки",
+                    subtitle = "Поднимать туннель автоматически после включения телефона",
                     checked = autoStart,
                     onChange = onAutoStart,
                 )

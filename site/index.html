@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.11.1",
+      "softwareVersion": "0.11.2",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,17 +157,17 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.1</p>
-            <h3>Релиз: подписка через туннель на мобильном</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.2</p>
+            <h3>Релиз: Always-on VPN стал необязательным</h3>
             <p>
-              На мобильном интернете обновление подписки больше не уходит
-              напрямую через оператора: при активном VPN запрос идёт через
-              локальный прокси ядра, а правило <code>ruleset-in → proxy</code>
-              не даёт ему обойти туннель. Это чинит
-              <code>error sending request</code> на MTS. Остальное из 0.11.0 —
-              Hysteria2 в Lite, ограниченный DoH с fallback и фикс ложного
-              «Батарея: фон ограничен» на HyperOS — на месте. Тосты обновления
-              больше не перехватывают клики по кнопкам под ними.
+              В Android-клиенте основной механизм запуска после перезагрузки —
+              «Запуск после перезагрузки», как в Happ и v2rayNG. Системный
+              Always-on VPN больше не показывается красной плашкой и описан как
+              необязательный дополнительный уровень; кнопка ведёт в настройки
+              Android. Старт до разблокировки по-прежнему возможен только через
+              системный Always-on — это ограничение Android. Остальное из 0.11.1
+              — подписка через туннель на мобильном, Hysteria2 в Lite и фикс
+              батареи — на месте.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
