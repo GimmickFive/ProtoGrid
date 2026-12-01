@@ -2,7 +2,7 @@
 
 **ProtoGrid** — нативный кроссплатформенный клиент для прокси на Rust. Интерфейс построен на **egui/eframe**: без WebView, HTML, JavaScript и Node.js. Приложение само генерирует конфигурации и запускает **sing-box** или **Xray-core**, а вы управляете серверами, подписками, маршрутизацией и режимом подключения из одного окна.
 
-**Статус:** релиз [v0.10.2](https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.2).
+**Статус:** релиз [v0.11.0](https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.11.0).
 
 **Сайт:** <https://gimmickfive.github.io/ProtoGrid/> · **Релизы:** <https://github.com/GimmickFive/ProtoGrid/releases>
 

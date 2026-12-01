@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.10.2",
+      "softwareVersion": "0.11.0",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,16 +157,17 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.10.2</p>
-            <h3>Релиз: меньше правил, маркетплейсы в наборе РКН</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.0</p>
+            <h3>Релиз: Hysteria2 в Lite, стабильный DoH и фикс батареи</h3>
             <p>
-              Отдельные правила «Домены .market через прокси» и «Маркетплейсы
-              аккаунтов» больше не нужны: зона <code>.market</code> целиком
-              лежит в наборе РКН, а <code>lolz.*</code> и так в реестре. В
-              правилах на две строки меньше, поведение то же — <code>lzt.market</code>
-              по-прежнему идёт через прокси, хотя в реестре его нет. Профили
-              0.10.0 обновляются сами. На ядре Xray наборы правил не
-              поддерживаются, там эти сайты остаются напрямую.
+              Lite-сборка Android теперь понимает Hysteria2 (QUIC) вместе с
+              VLESS/Reality по TCP — импорт подписки больше не выбрасывает
+              такие профили. DoH-запросы ограничены по времени и повторяются
+              через второй резолвер, поэтому мёртвый сервер не вешает DNS.
+              На HyperOS пропало ложное «Батарея: фон ограничен»: система
+              убирает запущенное приложение из whitelist, теперь статус
+              запоминается при старте. Тосты обновления больше не
+              перехватывают клики по кнопкам под ними.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
@@ -186,7 +187,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5" /></svg>
             </div>
             <h3>Три ядра, два варианта ProtoGrid</h3>
-            <p>ProtoGrid-core с XHTTP, MASQUE и XDRIVE или компактный ProtoGrid Lite только для VLESS/Reality, стоковый sing-box и Xray-core. Переключение без переустановки.</p>
+            <p>ProtoGrid-core с XHTTP, MASQUE и XDRIVE или компактный ProtoGrid Lite с VLESS/Reality по TCP и Hysteria2, стоковый sing-box и Xray-core. Переключение без переустановки.</p>
           </article>
 
           <article class="feature-card">
@@ -247,7 +248,7 @@
           <h2>Одно приложение — три ядра</h2>
           <p class="section-lead">
             ProtoGrid-core — форк sing-box с XHTTP, MASQUE, XDRIVE и mKCP; в нём есть
-            обычный и компактный Lite-режим только для VLESS/Reality по TCP.
+            обычный и компактный Lite-режим с VLESS/Reality по TCP и Hysteria2.
             Стоковые sing-box и Xray-core можно скачать прямо из настроек.
           </p>
         </div>
@@ -313,7 +314,7 @@
         <p class="table-hint">Прокрутите таблицу вбок →</p>
         <p class="table-note">
           ProtoGrid-core — сборка на базе sing-box с тегом <code>with_openvpn</code>.
-          ProtoGrid Lite — отдельная облегчённая сборка: только VLESS/Reality по TCP, TUN и mixed.
+          ProtoGrid Lite — отдельная облегчённая сборка: VLESS/Reality по TCP и Hysteria2, TUN и mixed.
           Xray-core не поддерживает OpenVPN, TUN, Hysteria2 и TUIC — для них переключите ядро.
         </p>
         <p class="table-note">

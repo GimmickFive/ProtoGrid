@@ -7,6 +7,39 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.11.0] — 2026-12-01
+
+### Добавлено
+
+- **Android Lite: Hysteria2.** Lite-сборка теперь понимает не только
+  VLESS/Reality по TCP, но и Hysteria2 (QUIC): ядро собрано с `with_quic` и
+  регистрирует `hysteria2`, импорт подписки больше не выбрасывает такие
+  профили. Обычная Android-сборка и десктопный ProtoGrid-core поддерживали
+  Hysteria2 и раньше; Xray — по-прежнему нет. Версия Lite-ядра —
+  `1.14.4-protogrid.6-lite.2`.
+
+### Исправлено
+
+- **Android: ложное «Батарея: фон ограничен» на HyperOS.** HyperOS убирает
+  запущенное приложение из DeviceIdle whitelist, поэтому
+  `isIgnoringBatteryOptimizations()` становится `false` даже при выбранном
+  «Нет ограничений». Статус теперь снимается при старте процесса и не
+  понижается, пока приложение живо; возврат с системного экрана батареи
+  считается подтверждением, а следующий старт перечитывает реальное значение.
+- **DoH не зависает на мёртвом резолвере.** Попытка ограничена 3 с, при
+  ошибке запрос повторяется на пересозданном транспорте, а для публичных
+  Cloudflare/Google подставляется второй резолвер (`fallback_server`). Клиент
+  ставит `dns.timeout=8s`, `optimistic`-кэш на час и `connect_timeout=3s`.
+- **Desktop: тост «обновление скачано» больше не перехватывает клики.** Слой
+  уведомлений сделан некликабельным, поэтому кнопки «Установить» и «Открыть
+  папку» под ним нажимаются.
+
+### Изменено
+
+- **Lite-сборка: описание и проверки.** README, экран импорта, фильтр профилей
+  и проверка возможностей ядра обновлены под Hysteria2; CI и
+  `scripts/build-android.sh` собирают Lite с `with_quic`.
+
 ## [0.10.2] — 2026-11-30
 
 ### Исправлено
@@ -764,7 +797,8 @@
 - Журнал дублировал префикс ядра в каждой строке.
 - Портативный профиль больше не попадает в zip-архив.
 
-[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.9.0...dev
+[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.0...dev
+[0.11.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.2
 [0.10.1]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.1
 [0.10.0]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.0
