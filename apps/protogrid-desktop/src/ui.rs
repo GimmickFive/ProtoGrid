@@ -997,7 +997,10 @@ fn core_protocols(kind: CoreKind, features: CoreFeatures) -> Vec<Protocol> {
                     | Protocol::Shadowsocks
                     | Protocol::Masque
             ),
-            CoreKind::ProtogridLite => matches!(protocol, Protocol::Vless),
+            CoreKind::ProtogridLite => {
+                matches!(protocol, Protocol::Vless)
+                    || (features.hysteria2 && matches!(protocol, Protocol::Hysteria2))
+            }
             CoreKind::Singbox | CoreKind::Protogrid => match protocol {
                 Protocol::Masque => features.masque,
                 Protocol::OpenVpn => features.openvpn,
@@ -1039,6 +1042,9 @@ fn core_feature_list(features: CoreFeatures) -> Vec<&'static str> {
     }
     if features.openvpn {
         list.push("OpenVPN");
+    }
+    if features.hysteria2 {
+        list.push("Hysteria2");
     }
     list
 }
@@ -7791,7 +7797,7 @@ fn info_cores_section(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) {
                             p.green,
                             &[
                                 "Обычный: XHTTP, mKCP, XDRIVE, MASQUE",
-                                "Lite: только VLESS/Reality по TCP",
+                                "Lite: VLESS/Reality по TCP и Hysteria2",
                                 "TUN и системный прокси в обоих",
                                 "Hysteria2, TUIC и OpenVPN — в обычном",
                             ],
@@ -8674,7 +8680,7 @@ fn info_choice_section(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) {
                         ),
                         (
                             egui_phosphor::regular::FEATHER,
-                            "Есть только VLESS/Reality-сервер",
+                            "Есть только VLESS/Reality или Hysteria2",
                             "ProtoGrid-core в режиме Lite — компактнее.",
                             p.green,
                         ),
@@ -10581,6 +10587,10 @@ pub fn toasts(ctx: &egui::Context, p: &Palette, view: &mut View) {
     egui::Area::new(Id::new("toasts"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -22.0))
         .order(egui::Order::Tooltip)
+        // Toasts only report status: they must never swallow clicks. The area
+        // can be larger than the visible card, so without this it blocks the
+        // update controls (and anything else) underneath it.
+        .interactable(false)
         .show(ctx, |ui| {
             ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
                 for toast in view.toasts.iter().rev() {

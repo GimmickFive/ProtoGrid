@@ -892,6 +892,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -939,6 +940,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -952,10 +954,10 @@ mod tests {
     }
 
     #[test]
-    fn lite_core_accepts_only_vless_over_tcp() {
+    fn lite_core_accepts_vless_and_hysteria2() {
         let lite = CoreCapabilities {
             vless_only: true,
-            dns_fallback: false,
+            hysteria2: true,
             ..Default::default()
         };
         let server = sample_server();
@@ -969,22 +971,39 @@ mod tests {
         vmess.protocol = Protocol::Vmess;
         assert!(vmess.validate_with(CoreKind::Singbox, lite).is_err());
 
-        let mut other = sample_server();
-        other.id = "srv-2".into();
-        other.protocol = Protocol::Vmess;
+        let mut hy = Server::new(Protocol::Hysteria2);
+        hy.id = "srv-hy".into();
+        hy.name = "HY".into();
+        hy.address = "hy.example.com".into();
+        hy.port = 443;
+        hy.password = "secret".into();
+        hy.security = Security::Tls;
+        hy.sni = "hy.example.com".into();
+        assert!(hy.validate_with(CoreKind::Singbox, lite).is_ok());
+
+        // Older Lite cores (.6-lite.1) do not register Hysteria2.
+        let old_lite = CoreCapabilities {
+            vless_only: true,
+            ..Default::default()
+        };
+        assert!(hy.validate_with(CoreKind::Singbox, old_lite).is_err());
+
         let config = build_config_with_capabilities(
-            &[server, other],
+            &[server, hy],
             "srv-1",
             &Settings::default(),
             &[],
-            Some("1.14.4-protogrid.5-lite.1"),
+            Some("1.14.4-protogrid.6-lite.2"),
             None,
             lite,
         )
         .unwrap();
         let outbounds = config["outbounds"].as_array().unwrap();
-        assert!(outbounds.iter().all(|outbound| outbound["type"] != "vmess"));
+        assert!(outbounds
+            .iter()
+            .any(|outbound| outbound["type"] == "hysteria2"));
         assert!(outbounds.iter().any(|outbound| outbound["type"] == "vless"));
+        assert!(outbounds.iter().all(|outbound| outbound["type"] != "vmess"));
     }
 
     #[test]
@@ -1350,6 +1369,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1554,6 +1574,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1605,6 +1626,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1655,6 +1677,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1698,6 +1721,7 @@ mod tests {
                 openvpn: true,
                 vless_only: false,
                 dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();

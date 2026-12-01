@@ -60,7 +60,7 @@ jobs:
       - name: Build Lite fork
         run: |
           cd forks/sing-box
-          go build -tags "protogrid_lite,with_utls,with_clash_api,with_gvisor" \
-            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-protogrid.6-lite.1" \
+          go build -tags "protogrid_lite,with_quic,with_utls,with_clash_api,with_gvisor" \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-protogrid.6-lite.2" \
             -o ../../dist/protogrid-core-lite ./cmd/sing-box
 

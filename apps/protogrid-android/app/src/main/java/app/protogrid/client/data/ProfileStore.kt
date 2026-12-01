@@ -142,7 +142,7 @@ class ProfileStore(context: Context) {
             }
         }
         if (skipped > 0) {
-            errors += "Пропущено серверов: $skipped — Lite поддерживает только VLESS/Reality по TCP"
+            errors += "Пропущено серверов: $skipped — Lite поддерживает VLESS/Reality по TCP и Hysteria2"
         }
 
         if (added > 0) {
@@ -419,7 +419,7 @@ class ProfileStore(context: Context) {
             servers.put(item)
         }
         if (skipped > 0) {
-            errors += "Пропущено серверов: $skipped — Lite поддерживает только VLESS/Reality по TCP"
+            errors += "Пропущено серверов: $skipped — Lite поддерживает VLESS/Reality по TCP и Hysteria2"
         }
         return Fetched(
             servers = servers,
@@ -430,10 +430,11 @@ class ProfileStore(context: Context) {
         )
     }
 
-    /** The Lite libbox only registers VLESS over plain TCP. */
+    /** Lite libbox registers VLESS over plain TCP and Hysteria2. */
     private fun supportedByCore(item: JSONObject): Boolean {
         if (!BuildConfig.LITE_CORE) return true
         val protocol = item.optString("protocol").lowercase()
+        if (protocol == "hysteria2") return true
         val transport = item.optString("transport").ifBlank { "tcp" }.lowercase()
         return protocol == "vless" && transport == "tcp"
     }

@@ -31,6 +31,8 @@ pub struct CoreFeatures {
     pub openvpn: bool,
     /// Bounded DoH attempts with a second resolver (`fallback_server`).
     pub dns_fallback: bool,
+    /// Hysteria2 outbound (QUIC).
+    pub hysteria2: bool,
 }
 
 impl CoreFeatures {
@@ -54,6 +56,8 @@ impl CoreFeatures {
                 // DoH-фолбэк — только у нашего ядра, и только начиная с
                 // сборки 1.14.4-protogrid.6 (проверяется пробой ниже).
                 dns_fallback: false,
+                // Xray не умеет Hysteria2.
+                hysteria2: false,
             },
             CoreKind::ProtogridLite => Self {
                 xhttp: false,
@@ -68,6 +72,8 @@ impl CoreFeatures {
                 noise: false,
                 openvpn: false,
                 dns_fallback: false,
+                // Lite получил Hysteria2 в сборке 1.14.4-protogrid.6-lite.2.
+                hysteria2: lite_build_at_least(version, 2),
             },
             CoreKind::Singbox | CoreKind::Protogrid => Self {
                 xhttp: fork,
@@ -82,9 +88,22 @@ impl CoreFeatures {
                 noise: fork,
                 openvpn: version_at_least(version, "1.14.0"),
                 dns_fallback: false,
+                hysteria2: true,
             },
         }
     }
+}
+
+/// Lite build number from a version like `1.14.4-protogrid.6-lite.2`.
+/// `version_at_least` only looks at the numeric core and cannot tell
+/// `.6-lite.1` from `.6-lite.2`.
+fn lite_build_at_least(version: &str, minimum: u64) -> bool {
+    version
+        .split("-lite.")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|number| number.parse::<u64>().ok())
+        .is_some_and(|number| number >= minimum)
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +154,12 @@ impl CoreInfo {
     /// Появился в ProtoGrid-core 1.14.4-protogrid.6.
     pub fn supports_dns_fallback(&self) -> bool {
         self.features.dns_fallback
+    }
+
+    /// Hysteria2 (QUIC): full ProtoGrid-core и sing-box; Lite — с
+    /// 1.14.4-protogrid.6-lite.2.
+    pub fn supports_hysteria2(&self) -> bool {
+        self.features.hysteria2
     }
 }
 
@@ -1053,5 +1078,32 @@ mod tests {
             features: CoreFeatures::heuristic(CoreKind::Xray, "26.10.21"),
         };
         assert!(!xray.supports_openvpn());
+    }
+
+    #[test]
+    fn detects_hysteria2_in_lite_and_full_cores() {
+        assert!(core_with_version("1.14.4").supports_hysteria2());
+        assert!(core_with_version("1.14.4-protogrid.6").supports_hysteria2());
+
+        let lite = |version: &str| CoreInfo {
+            found: true,
+            path: None,
+            version: Some(version.into()),
+            compatible: true,
+            error: None,
+            features: CoreFeatures::heuristic(CoreKind::ProtogridLite, version),
+        };
+        assert!(!lite("1.14.4-protogrid.6-lite.1").supports_hysteria2());
+        assert!(lite("1.14.4-protogrid.6-lite.2").supports_hysteria2());
+
+        let xray = CoreInfo {
+            found: true,
+            path: None,
+            version: Some("26.10.21".into()),
+            compatible: true,
+            error: None,
+            features: CoreFeatures::heuristic(CoreKind::Xray, "26.10.21"),
+        };
+        assert!(!xray.supports_hysteria2());
     }
 }

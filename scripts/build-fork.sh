@@ -13,10 +13,10 @@ FORK="$ROOT/forks/sing-box"
 OUT="${1:-$ROOT/dist/fork}"
 VERSION="1.14.4-protogrid.6"
 TAGS="with_quic,with_utls,with_clash_api,with_gvisor,with_openvpn"
-LITE_VERSION="1.14.4-protogrid.6-lite.1"
-# Lite keeps only VLESS/Reality, TUN and the mixed inbound. No QUIC, OpenVPN,
-# Clash extras beyond the API or V2Ray transports.
-LITE_TAGS="protogrid_lite,with_utls,with_clash_api,with_gvisor"
+LITE_VERSION="1.14.4-protogrid.6-lite.2"
+# Lite keeps VLESS/Reality over TCP plus Hysteria2 (QUIC), TUN and the mixed
+# inbound. No OpenVPN, Clash extras beyond the API or V2Ray transports.
+LITE_TAGS="protogrid_lite,with_quic,with_utls,with_clash_api,with_gvisor"
 
 if [ ! -d "$FORK" ]; then
   echo "fork not found: $FORK" >&2

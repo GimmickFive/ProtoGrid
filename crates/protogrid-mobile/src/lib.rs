@@ -73,6 +73,7 @@ fn capabilities_for(lite: bool) -> CoreCapabilities {
             // verification; only extra protocols/transports are absent.
             mldsa65: true,
             vless_only: true,
+            hysteria2: true,
             dns_fallback: true,
             ..CoreCapabilities::default()
         };
@@ -86,6 +87,7 @@ fn capabilities_for(lite: bool) -> CoreCapabilities {
         noise: true,
         openvpn: true,
         vless_only: false,
+        hysteria2: true,
         dns_fallback: true,
     }
 }
@@ -672,15 +674,17 @@ mod tests {
     }
 
     #[test]
-    fn lite_capabilities_only_allow_vless_tcp() {
+    fn lite_capabilities_allow_vless_and_hysteria2() {
         let lite = capabilities_for(true);
         assert!(lite.vless_only);
+        assert!(lite.hysteria2);
         assert!(lite.mldsa65);
         assert!(!lite.xhttp);
         assert!(!lite.openvpn);
 
         let full = capabilities_for(false);
         assert!(!full.vless_only);
+        assert!(full.hysteria2);
         assert!(full.xhttp);
         assert!(full.openvpn);
     }

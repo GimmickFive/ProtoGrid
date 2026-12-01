@@ -207,6 +207,33 @@ class AndroidSettings(context: Context) {
         }
 
     /**
+     * Battery-optimization exemption captured when the process started.
+     *
+     * HyperOS removes a running app from the DeviceIdle whitelist: for a few
+     * seconds after launch `PowerManager.isIgnoringBatteryOptimizations()` is
+     * true, then it flips to false while the process is alive and returns to
+     * true only after the app is killed. Re-reading it on every resume would
+     * therefore show "battery restricted" forever even when the user selected
+     * "No restrictions" in the system UI. Keep the value observed at process
+     * start and only upgrade it while running.
+     */
+    var batteryOptimizationIgnoredLastKnown: Boolean?
+        get() = if (prefs.contains(KEY_BATTERY_IGNORED)) {
+            prefs.getBoolean(KEY_BATTERY_IGNORED, false)
+        } else {
+            null
+        }
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) {
+                editor.remove(KEY_BATTERY_IGNORED)
+            } else {
+                editor.putBoolean(KEY_BATTERY_IGNORED, value)
+            }
+            editor.apply()
+        }
+
+    /**
      * Last known "Always-on VPN" state.
      *
      * Android 12+ hides the always-on package from normal apps, so the only
@@ -290,6 +317,7 @@ class AndroidSettings(context: Context) {
         const val KEY_SILENT_NOTIFICATION = "silent_notification"
         const val KEY_NOTIFICATION_SPEED = "notification_speed"
         const val KEY_AUTO_START = "auto_start"
+        const val KEY_BATTERY_IGNORED = "battery_optimization_ignored"
         const val KEY_ALWAYS_ON_KNOWN = "always_on_known"
         const val KEY_ALWAYS_ON_CHECKED_AT = "always_on_checked_at"
         const val KEY_AUTO_SELECT = "auto_select"

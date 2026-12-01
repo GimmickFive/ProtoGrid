@@ -831,6 +831,9 @@ impl Snapshot {
                 .core(kind)
                 .is_some_and(installer::CoreInfo::supports_openvpn),
             vless_only: kind == CoreKind::ProtogridLite,
+            hysteria2: self
+                .core(kind)
+                .is_some_and(installer::CoreInfo::supports_hysteria2),
             dns_fallback: self
                 .core(kind)
                 .is_some_and(installer::CoreInfo::supports_dns_fallback),
@@ -5441,6 +5444,7 @@ async fn connect_core(
                     noise: info.supports_noise(),
                     openvpn: info.supports_openvpn(),
                     vless_only: settings.core == CoreKind::ProtogridLite,
+                    hysteria2: info.supports_hysteria2(),
                     dns_fallback: info.supports_dns_fallback(),
                 },
             )
