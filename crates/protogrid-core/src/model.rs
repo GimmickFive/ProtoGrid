@@ -203,6 +203,9 @@ pub struct CoreCapabilities {
     /// OpenVPN client endpoint (`openvpn-client`). Requires sing-box 1.14+
     /// built with `with_openvpn` or ProtoGrid-core.
     pub openvpn: bool,
+    /// Bounded DoH attempts plus a second resolver (`fallback_server`).
+    /// ProtoGrid-core 1.14.4-protogrid.6+; older cores reject the field.
+    pub dns_fallback: bool,
     /// ProtoGrid-core Lite: only VLESS over plain TCP is registered. Other
     /// protocols and transports are rejected before the config is written.
     pub vless_only: bool,

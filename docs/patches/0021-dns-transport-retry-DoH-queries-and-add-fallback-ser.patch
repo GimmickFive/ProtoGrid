@@ -1,0 +1,224 @@
+From f5f7fe6f6992755cb79157f8517a13632f81d932 Mon Sep 17 00:00:00 2001
+From: Rast Fork <rast@localhost>
+Date: Tue, 1 Dec 2026 09:35:23 +0300
+Subject: [PATCH] dns: retry DoH queries and support a fallback server
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A stalled keep-alive DoH connection used to consume the whole DNS timeout
+(10s) and, while it lasted, every name resolved through that transport hung
+— from the user's side a site simply would not open for minutes.
+
+Each attempt is now bounded (3s) and a failed query is repeated: on a
+rebuilt transport when there is no fallback, or against fallback_server
+when one is configured.
+---
+ dns/transport/https.go | 117 +++++++++++++++++++++++++++++++----------
+ option/dns.go          |   4 ++
+ 2 files changed, 94 insertions(+), 27 deletions(-)
+
+diff --git a/dns/transport/https.go b/dns/transport/https.go
+index 9325886..20f8a72 100644
+--- a/dns/transport/https.go
++++ b/dns/transport/https.go
+@@ -3,7 +3,6 @@ package transport
+ import (
+ 	"bytes"
+ 	"context"
+-	"errors"
+ 	"io"
+ 	"net/http"
+ 	"net/url"
+@@ -43,19 +42,29 @@ func RegisterHTTPS(registry *dns.TransportRegistry) {
+ 
+ type HTTPSTransport struct {
+ 	dns.TransportAdapter
+-	logger           logger.ContextLogger
+-	dialer           N.Dialer
+-	destination      *url.URL
+-	headers          http.Header
+-	serverAddr       M.Socksaddr
+-	fallback         *atomic.Bool
+-	keepIdle         atomic.Bool
+-	transportAccess  sync.Mutex
+-	transport        *HTTPSTransportWrapper
+-	transportResetAt time.Time
++	logger            logger.ContextLogger
++	dialer            N.Dialer
++	destination       *url.URL
++	headers           http.Header
++	serverAddr        M.Socksaddr
++	fallback          *atomic.Bool
++	keepIdle          atomic.Bool
++	transportAccess   sync.Mutex
++	transport         *HTTPSTransportWrapper
++	transportResetAt  time.Time
++	fallbackTransport *HTTPSTransport
+ }
+ 
++// httpsAttemptTimeout bounds a single DoH exchange. A stalled connection
++// therefore costs at most this much before the query is retried on a fresh
++// connection and, if configured, on the fallback server.
++const httpsAttemptTimeout = 3 * time.Second
++
+ func NewHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options option.RemoteHTTPSDNSServerOptions) (adapter.DNSTransport, error) {
++	return newHTTPS(ctx, logger, tag, options)
++}
++
++func newHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options option.RemoteHTTPSDNSServerOptions) (*HTTPSTransport, error) {
+ 	transportDialer, err := dns.NewRemoteDialer(ctx, options.RemoteDNSServerOptions)
+ 	if err != nil {
+ 		return nil, err
+@@ -104,7 +113,7 @@ func NewHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options
+ 	if !serverAddr.IsValid() {
+ 		return nil, E.New("invalid server address: ", serverAddr)
+ 	}
+-	return NewHTTPSRaw(
++	transport := NewHTTPSRaw(
+ 		dns.NewTransportAdapterWithRemoteOptions(C.DNSTypeHTTPS, tag, options.RemoteDNSServerOptions),
+ 		logger,
+ 		transportDialer,
+@@ -112,7 +121,18 @@ func NewHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options
+ 		headers,
+ 		serverAddr,
+ 		tlsConfig,
+-	), nil
++	)
++	if fallbackServer := options.FallbackServer; fallbackServer != "" && fallbackServer != options.Server {
++		fallbackOptions := options
++		fallbackOptions.FallbackServer = ""
++		fallbackOptions.Server = fallbackServer
++		fallbackTransport, err := newHTTPS(ctx, logger, tag+"-fallback", fallbackOptions)
++		if err != nil {
++			return nil, err
++		}
++		transport.fallbackTransport = fallbackTransport
++	}
++	return transport, nil
+ }
+ 
+ func NewHTTPSRaw(
+@@ -154,13 +174,22 @@ func (t *HTTPSTransport) Start(stage adapter.StartStage, scope *adapter.Scope) e
+ 		t.Reset()
+ 		return nil
+ 	})
+-	return dialer.InitializeDetour(t.dialer)
++	if err := dialer.InitializeDetour(t.dialer); err != nil {
++		return err
++	}
++	if t.fallbackTransport != nil {
++		return dialer.InitializeDetour(t.fallbackTransport.dialer)
++	}
++	return nil
+ }
+ 
+ func (t *HTTPSTransport) Reset() {
+ 	t.transportAccess.Lock()
+-	defer t.transportAccess.Unlock()
+ 	t.resetTransportLocked()
++	t.transportAccess.Unlock()
++	if t.fallbackTransport != nil {
++		t.fallbackTransport.Reset()
++	}
+ }
+ 
+ func (t *HTTPSTransport) SetKeepIdleConnections(keep bool) {
+@@ -168,12 +197,18 @@ func (t *HTTPSTransport) SetKeepIdleConnections(keep bool) {
+ 	if !keep {
+ 		t.CloseIdleConnections()
+ 	}
++	if t.fallbackTransport != nil {
++		t.fallbackTransport.SetKeepIdleConnections(keep)
++	}
+ }
+ 
+ func (t *HTTPSTransport) CloseIdleConnections() {
+ 	t.transportAccess.Lock()
+-	defer t.transportAccess.Unlock()
+ 	t.transport.CloseIdleConnections()
++	t.transportAccess.Unlock()
++	if t.fallbackTransport != nil {
++		t.fallbackTransport.CloseIdleConnections()
++	}
+ }
+ 
+ func (t *HTTPSTransport) resetTransportLocked() {
+@@ -184,23 +219,51 @@ func (t *HTTPSTransport) resetTransportLocked() {
+ }
+ 
+ func (t *HTTPSTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
+-	startAt := time.Now()
+-	response, err := t.exchange(ctx, message)
++	response, err := t.exchangeWithRetry(ctx, message)
+ 	if !t.keepIdle.Load() {
+ 		t.CloseIdleConnections()
+ 	}
+-	if err != nil {
+-		if errors.Is(err, context.DeadlineExceeded) {
+-			t.transportAccess.Lock()
+-			defer t.transportAccess.Unlock()
+-			if t.transportResetAt.After(startAt) {
+-				return nil, err
++	return response, err
++}
++
++// exchangeWithRetry bounds every attempt by httpsAttemptTimeout and repeats a
++// failed query instead of passing the error to the client:
++//
++//  1. the primary server, then the configured fallback (`fallback_server`) —
++//     so one stuck upstream does not hide every name;
++//  2. without a fallback — the primary once more, with the transport rebuilt
++//     in between, so a stalled pooled connection cannot repeat the failure.
++//
++// A single hung keep-alive connection used to block lookups for the whole DNS
++// timeout, which looked like "the site does not open" for a minute or more.
++func (t *HTTPSTransport) exchangeWithRetry(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++	exchange := func(transport *HTTPSTransport) (*mDNS.Msg, error) {
++		attemptStart := time.Now()
++		attemptCtx, cancel := context.WithTimeout(ctx, httpsAttemptTimeout)
++		response, err := transport.exchange(attemptCtx, message)
++		cancel()
++		if err != nil {
++			transport.transportAccess.Lock()
++			if !transport.transportResetAt.After(attemptStart) {
++				transport.resetTransportLocked()
+ 			}
+-			t.resetTransportLocked()
++			transport.transportAccess.Unlock()
+ 		}
+-		return nil, err
++		return response, err
++	}
++	response, err := exchange(t)
++	if err == nil || ctx.Err() != nil {
++		return response, err
++	}
++	next := t.fallbackTransport
++	if next == nil {
++		next = t
++	}
++	response, retryErr := exchange(next)
++	if retryErr == nil {
++		return response, nil
+ 	}
+-	return response, nil
++	return nil, retryErr
+ }
+ 
+ func (t *HTTPSTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
+diff --git a/option/dns.go b/option/dns.go
+index 299c734..392983c 100644
+--- a/option/dns.go
++++ b/option/dns.go
+@@ -206,6 +206,10 @@ type RemoteHTTPSDNSServerOptions struct {
+ 	Path    string               `json:"path,omitempty"`
+ 	Method  string               `json:"method,omitempty"`
+ 	Headers badoption.HTTPHeader `json:"headers,omitempty"`
++	// FallbackServer is a second DoH endpoint (IP or domain) queried when the
++	// primary one fails or does not answer within the retry budget. Same port,
++	// path and TLS options are reused.
++	FallbackServer string `json:"fallback_server,omitempty"`
+ }
+ 
+ type FakeIPDNSServerOptions struct {

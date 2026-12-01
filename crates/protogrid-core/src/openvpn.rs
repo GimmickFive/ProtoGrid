@@ -1559,6 +1559,7 @@ redirect-gateway def1\n";
         let capabilities = CoreCapabilities {
             openvpn: true,
             vless_only: false,
+            dns_fallback: false,
             ..Default::default()
         };
         let config = build_config_with_capabilities(

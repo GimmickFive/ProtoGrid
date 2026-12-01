@@ -73,6 +73,7 @@ fn capabilities_for(lite: bool) -> CoreCapabilities {
             // verification; only extra protocols/transports are absent.
             mldsa65: true,
             vless_only: true,
+            dns_fallback: true,
             ..CoreCapabilities::default()
         };
     }
@@ -85,6 +86,7 @@ fn capabilities_for(lite: bool) -> CoreCapabilities {
         noise: true,
         openvpn: true,
         vless_only: false,
+        dns_fallback: true,
     }
 }
 

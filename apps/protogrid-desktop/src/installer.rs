@@ -29,6 +29,8 @@ pub struct CoreFeatures {
     pub clash_api: bool,
     pub noise: bool,
     pub openvpn: bool,
+    /// Bounded DoH attempts with a second resolver (`fallback_server`).
+    pub dns_fallback: bool,
 }
 
 impl CoreFeatures {
@@ -49,6 +51,9 @@ impl CoreFeatures {
                 clash_api: false,
                 noise: true,
                 openvpn: false,
+                // DoH-фолбэк — только у нашего ядра, и только начиная с
+                // сборки 1.14.4-protogrid.6 (проверяется пробой ниже).
+                dns_fallback: false,
             },
             CoreKind::ProtogridLite => Self {
                 xhttp: false,
@@ -62,6 +67,7 @@ impl CoreFeatures {
                 clash_api: true,
                 noise: false,
                 openvpn: false,
+                dns_fallback: false,
             },
             CoreKind::Singbox | CoreKind::Protogrid => Self {
                 xhttp: fork,
@@ -75,6 +81,7 @@ impl CoreFeatures {
                 clash_api: true,
                 noise: fork,
                 openvpn: version_at_least(version, "1.14.0"),
+                dns_fallback: false,
             },
         }
     }
@@ -123,6 +130,12 @@ impl CoreInfo {
     pub fn supports_openvpn(&self) -> bool {
         self.features.openvpn
     }
+
+    /// DoH: повтор запроса с ограничением на попытку и второй резолвер.
+    /// Появился в ProtoGrid-core 1.14.4-protogrid.6.
+    pub fn supports_dns_fallback(&self) -> bool {
+        self.features.dns_fallback
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -135,9 +148,10 @@ enum Probe {
     VlessEncryption,
     Noise,
     OpenVpn,
+    DnsFallback,
 }
 
-const PROBES: [Probe; 8] = [
+const PROBES: [Probe; 9] = [
     Probe::Xhttp,
     Probe::Kcp,
     Probe::XDrive,
@@ -146,6 +160,7 @@ const PROBES: [Probe; 8] = [
     Probe::VlessEncryption,
     Probe::Noise,
     Probe::OpenVpn,
+    Probe::DnsFallback,
 ];
 
 /// Minimal TLS OpenVPN profile that passes `sing-box check`. The CA is a
@@ -240,6 +255,11 @@ fn probe_config(kind: CoreKind, probe: Probe) -> Option<serde_json::Value> {
             server.openvpn_profile = OPENVPN_PROBE_PROFILE.into();
             server.security = Security::Tls;
             capabilities.openvpn = true;
+        }
+        Probe::DnsFallback => {
+            // Отдельный конфиг не нужен: поле попадает в DoH-сервер, как
+            // только ядро объявляет поддержку.
+            capabilities.dns_fallback = true;
         }
     }
     if kind == CoreKind::Xray {
@@ -339,6 +359,7 @@ async fn probe_features(kind: CoreKind, path: &Path, version: &str) -> CoreFeatu
             Probe::VlessEncryption => "vless-encryption",
             Probe::Noise => "noise",
             Probe::OpenVpn => "openvpn",
+            Probe::DnsFallback => "dns-fallback",
         };
         let file = dir.join(format!("{name}.json"));
         if std::fs::write(&file, bytes).is_err() {
@@ -358,6 +379,7 @@ async fn probe_features(kind: CoreKind, path: &Path, version: &str) -> CoreFeatu
             }
             Probe::Noise => features.noise = supported,
             Probe::OpenVpn => features.openvpn = supported,
+            Probe::DnsFallback => features.dns_fallback = supported,
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
