@@ -2119,7 +2119,7 @@ impl Engine {
         let ctx = self.ctx.clone();
         let hwid = self.lock().config.device_id.clone();
         self.spawn(async move {
-            match subscription::fetch_subscription_with_hwid(&url, Some(&hwid)).await {
+            match subscription::fetch_subscription_with_hwid(&url, Some(&hwid), None).await {
                 Ok(fetched) => {
                     let id = uuid::Uuid::new_v4().to_string();
                     let count = fetched.servers.len();
@@ -3457,7 +3457,7 @@ async fn refresh_subscription_inner(
             guard.config.device_id.clone(),
         )
     };
-    let fetched = match subscription::fetch_subscription_with_hwid(&url, Some(&hwid)).await {
+    let fetched = match subscription::fetch_subscription_with_hwid(&url, Some(&hwid), None).await {
         Ok(fetched) => fetched,
         Err(error) => {
             {

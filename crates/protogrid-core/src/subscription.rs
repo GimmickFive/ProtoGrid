@@ -326,27 +326,38 @@ pub fn new_hwid() -> String {
 /// request has no `x-hwid` header, so every download presents the same device
 /// id. `None` keeps the old behavior for callers without a stored id.
 pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription, String> {
-    fetch_subscription_with_hwid(url, None).await
+    fetch_subscription_with_hwid(url, None, None).await
 }
 
-/// Download a subscription without going through the proxy (to avoid loops).
+/// Download a subscription. `proxy` is an optional HTTP proxy (the Android
+/// build passes the local `ruleset-in` mixed inbound so the request leaves
+/// through the tunnel instead of the carrier's direct network).
 pub async fn fetch_subscription_with_hwid(
     url: &str,
     hwid: Option<&str>,
+    proxy: Option<&str>,
 ) -> Result<FetchedSubscription, String> {
     let url = validate_subscription_url(url)?;
 
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .user_agent(format!("ProtoGrid/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.url().scheme() == "https" {
                 attempt.follow()
             } else {
                 attempt.stop()
             }
-        }))
+        }));
+    builder = match proxy.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(proxy) => {
+            let proxy = reqwest::Proxy::all(proxy)
+                .map_err(|e| format!("некорректный прокси подписки: {e}"))?;
+            builder.proxy(proxy)
+        }
+        None => builder.no_proxy(),
+    };
+    let client = builder
         .build()
         .map_err(|e| format!("не удалось создать HTTP-клиент: {e}"))?;
 

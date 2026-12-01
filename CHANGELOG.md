@@ -7,6 +7,18 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.11.1] — 2026-12-01
+
+### Исправлено
+
+- **Android: подписка не обновлялась на мобильном интернете.** Приложение
+  исключено из собственного VPN, поэтому запрос подписки шёл напрямую через
+  оператора; у MTS `sub.dlspeed.ru` оказался недоступен, и обновление падало с
+  `error sending request` (на Wi-Fi тот же запрос проходил). Теперь при
+  активном туннеле подписка скачивается через локальный mixed-вход ядра
+  (`127.0.0.1:2081`), а правило `ruleset-in -> proxy` не даёт запросу уйти
+  напрямую. Если локальный прокси ещё не поднялся, остаётся прямой fallback.
+
 ## [0.11.0] — 2026-12-01
 
 ### Добавлено
@@ -797,7 +809,8 @@
 - Журнал дублировал префикс ядра в каждой строке.
 - Портативный профиль больше не попадает в zip-архив.
 
-[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.0...dev
+[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.1...dev
+[0.11.1]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.2
 [0.10.1]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.1
