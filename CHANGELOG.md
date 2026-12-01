@@ -7,6 +7,18 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.11.2] — 2026-12-02
+
+### Изменено
+
+- **Android: Always-on VPN стал необязательным — как в Happ и v2rayNG.**
+  Основной механизм запуска после перезагрузки — «Запуск после перезагрузки»
+  (`BootReceiver`). Системный «Всегда включённый VPN» больше не показывается
+  красной плашкой и описан как необязательный дополнительный уровень; кнопка
+  ведёт в системные настройки. Старт до разблокировки по-прежнему возможен
+  только через системный Always-on VPN — это ограничение Android, а не
+  ProtoGrid; обычный boot-receiver стартует после разблокировки.
+
 ## [0.11.1] — 2026-12-01
 
 ### Исправлено
@@ -809,7 +821,8 @@
 - Журнал дублировал префикс ядра в каждой строке.
 - Портативный профиль больше не попадает в zip-архив.
 
-[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.1...dev
+[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.2...dev
+[0.11.2]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.2
