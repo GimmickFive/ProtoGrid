@@ -36,9 +36,9 @@ esac
 NDK_VERSION="28.0.13004108"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
 
-# Lite keeps only VLESS/Reality over TCP, TUN, the mixed inbound and the
-# Clash API. No QUIC, OpenVPN, V2Ray transports or extra protocols.
-LITE_TAGS="protogrid_lite,with_utls,with_clash_api,with_gvisor"
+# Lite keeps VLESS/Reality over TCP plus Hysteria2 (QUIC), TUN, the mixed
+# inbound and the Clash API. No OpenVPN, V2Ray transports or extra protocols.
+LITE_TAGS="protogrid_lite,with_quic,with_utls,with_clash_api,with_gvisor"
 
 FORK="$ROOT/forks/sing-box"
 

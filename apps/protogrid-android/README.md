@@ -45,7 +45,7 @@ ProtoGrid-core линкуется в APK как `libbox` (sing-box, GPLv3), по
 - **QR из фото** — разбор QR с изображения из галереи.
 - **Добавить конфиг `.ovpn`** — только в обычной сборке; Lite OpenVPN не поддерживает.
 
-Lite-сборка принимает только VLESS/Reality по TCP: остальные серверы при импорте
+Lite-сборка принимает VLESS/Reality по TCP и Hysteria2: остальные серверы при импорте
 пропускаются с предупреждением.
 
 ## Маршруты
@@ -174,7 +174,7 @@ cd apps/protogrid-android
 
 Результат: `app/build/outputs/apk/standard/release/app-standard-release.apk` и
 `app/build/outputs/apk/lite/release/app-lite-release.apk`. Lite-сборка
-линкует `libbox-lite.aar` (`protogrid_lite`, только VLESS/Reality по TCP) и
+линкует `libbox-lite.aar` (`protogrid_lite`, VLESS/Reality по TCP и Hysteria2) и
 ставится отдельным приложением `app.protogrid.client.lite` с названием
 «ProtoGrid Lite», поэтому оба варианта могут жить рядом. Без переменных
 подписи Gradle подписывает debug-ключом — такой APK ставится, но обновлять его
@@ -249,7 +249,7 @@ base64 -w0 release.keystore
 ## Ограничения MVP
 
 - релизный APK — `arm64-v8a`, для эмулятора собирается `x86_64`;
-- Lite-сборка принимает только VLESS/Reality по TCP; остальные серверы
+- Lite-сборка принимает VLESS/Reality по TCP и Hysteria2; остальные серверы
   пропускаются при импорте с предупреждением;
 - правила по процессам пока не выведены; свои домены, суффиксы, IP/CIDR и GeoIP/GeoSite работают;
 - TUN-стек `gvisor`, системный прокси Android не используется;

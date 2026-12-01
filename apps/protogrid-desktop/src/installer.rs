@@ -29,6 +29,10 @@ pub struct CoreFeatures {
     pub clash_api: bool,
     pub noise: bool,
     pub openvpn: bool,
+    /// Bounded DoH attempts with a second resolver (`fallback_server`).
+    pub dns_fallback: bool,
+    /// Hysteria2 outbound (QUIC).
+    pub hysteria2: bool,
 }
 
 impl CoreFeatures {
@@ -49,6 +53,11 @@ impl CoreFeatures {
                 clash_api: false,
                 noise: true,
                 openvpn: false,
+                // DoH-фолбэк — только у нашего ядра, и только начиная с
+                // сборки 1.14.4-protogrid.6 (проверяется пробой ниже).
+                dns_fallback: false,
+                // Xray не умеет Hysteria2.
+                hysteria2: false,
             },
             CoreKind::ProtogridLite => Self {
                 xhttp: false,
@@ -62,6 +71,9 @@ impl CoreFeatures {
                 clash_api: true,
                 noise: false,
                 openvpn: false,
+                dns_fallback: false,
+                // Lite получил Hysteria2 в сборке 1.14.4-protogrid.6-lite.2.
+                hysteria2: lite_build_at_least(version, 2),
             },
             CoreKind::Singbox | CoreKind::Protogrid => Self {
                 xhttp: fork,
@@ -75,9 +87,23 @@ impl CoreFeatures {
                 clash_api: true,
                 noise: fork,
                 openvpn: version_at_least(version, "1.14.0"),
+                dns_fallback: false,
+                hysteria2: true,
             },
         }
     }
+}
+
+/// Lite build number from a version like `1.14.4-protogrid.6-lite.2`.
+/// `version_at_least` only looks at the numeric core and cannot tell
+/// `.6-lite.1` from `.6-lite.2`.
+fn lite_build_at_least(version: &str, minimum: u64) -> bool {
+    version
+        .split("-lite.")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|number| number.parse::<u64>().ok())
+        .is_some_and(|number| number >= minimum)
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +149,18 @@ impl CoreInfo {
     pub fn supports_openvpn(&self) -> bool {
         self.features.openvpn
     }
+
+    /// DoH: повтор запроса с ограничением на попытку и второй резолвер.
+    /// Появился в ProtoGrid-core 1.14.4-protogrid.6.
+    pub fn supports_dns_fallback(&self) -> bool {
+        self.features.dns_fallback
+    }
+
+    /// Hysteria2 (QUIC): full ProtoGrid-core и sing-box; Lite — с
+    /// 1.14.4-protogrid.6-lite.2.
+    pub fn supports_hysteria2(&self) -> bool {
+        self.features.hysteria2
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -135,9 +173,10 @@ enum Probe {
     VlessEncryption,
     Noise,
     OpenVpn,
+    DnsFallback,
 }
 
-const PROBES: [Probe; 8] = [
+const PROBES: [Probe; 9] = [
     Probe::Xhttp,
     Probe::Kcp,
     Probe::XDrive,
@@ -146,6 +185,7 @@ const PROBES: [Probe; 8] = [
     Probe::VlessEncryption,
     Probe::Noise,
     Probe::OpenVpn,
+    Probe::DnsFallback,
 ];
 
 /// Minimal TLS OpenVPN profile that passes `sing-box check`. The CA is a
@@ -240,6 +280,11 @@ fn probe_config(kind: CoreKind, probe: Probe) -> Option<serde_json::Value> {
             server.openvpn_profile = OPENVPN_PROBE_PROFILE.into();
             server.security = Security::Tls;
             capabilities.openvpn = true;
+        }
+        Probe::DnsFallback => {
+            // Отдельный конфиг не нужен: поле попадает в DoH-сервер, как
+            // только ядро объявляет поддержку.
+            capabilities.dns_fallback = true;
         }
     }
     if kind == CoreKind::Xray {
@@ -339,6 +384,7 @@ async fn probe_features(kind: CoreKind, path: &Path, version: &str) -> CoreFeatu
             Probe::VlessEncryption => "vless-encryption",
             Probe::Noise => "noise",
             Probe::OpenVpn => "openvpn",
+            Probe::DnsFallback => "dns-fallback",
         };
         let file = dir.join(format!("{name}.json"));
         if std::fs::write(&file, bytes).is_err() {
@@ -358,6 +404,7 @@ async fn probe_features(kind: CoreKind, path: &Path, version: &str) -> CoreFeatu
             }
             Probe::Noise => features.noise = supported,
             Probe::OpenVpn => features.openvpn = supported,
+            Probe::DnsFallback => features.dns_fallback = supported,
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1031,5 +1078,32 @@ mod tests {
             features: CoreFeatures::heuristic(CoreKind::Xray, "26.10.21"),
         };
         assert!(!xray.supports_openvpn());
+    }
+
+    #[test]
+    fn detects_hysteria2_in_lite_and_full_cores() {
+        assert!(core_with_version("1.14.4").supports_hysteria2());
+        assert!(core_with_version("1.14.4-protogrid.6").supports_hysteria2());
+
+        let lite = |version: &str| CoreInfo {
+            found: true,
+            path: None,
+            version: Some(version.into()),
+            compatible: true,
+            error: None,
+            features: CoreFeatures::heuristic(CoreKind::ProtogridLite, version),
+        };
+        assert!(!lite("1.14.4-protogrid.6-lite.1").supports_hysteria2());
+        assert!(lite("1.14.4-protogrid.6-lite.2").supports_hysteria2());
+
+        let xray = CoreInfo {
+            found: true,
+            path: None,
+            version: Some("26.10.21".into()),
+            compatible: true,
+            error: None,
+            features: CoreFeatures::heuristic(CoreKind::Xray, "26.10.21"),
+        };
+        assert!(!xray.supports_hysteria2());
     }
 }

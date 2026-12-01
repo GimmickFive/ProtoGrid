@@ -270,8 +270,12 @@ private fun ProtoGridApp(
     var autoStartAllowed by remember { mutableStateOf(BackgroundAccess.autoStartAllowed(context)) }
     var notificationsAllowed by remember { mutableStateOf(areNotificationsAllowed(context)) }
     var batteryOptimizationIgnored by remember {
-        mutableStateOf(BackgroundAccess.batteryOptimizationIgnored(context))
+        mutableStateOf(
+            routingSettings.batteryOptimizationIgnoredLastKnown
+                ?: BackgroundAccess.batteryOptimizationIgnored(context),
+        )
     }
+    var awaitBatteryCheck by remember { mutableStateOf(false) }
     // Android 10+: only VpnService.isAlwaysOn() is reliable, and it is exposed
     // by the running service as a flow (refreshed every few seconds). Older
     // versions still allow reading the hidden secure setting from an Activity.
@@ -353,6 +357,35 @@ private fun ProtoGridApp(
         pendingAutoStart = null
     }
 
+    fun refreshBatteryStatus() {
+        val live = BackgroundAccess.batteryOptimizationIgnored(context)
+        val known = routingSettings.batteryOptimizationIgnoredLastKnown
+        when {
+            live == true -> {
+                routingSettings.batteryOptimizationIgnoredLastKnown = true
+                batteryOptimizationIgnored = true
+            }
+            // HyperOS removes a running app from the DeviceIdle whitelist. A
+            // false reading while the process is alive is therefore not proof
+            // that the user revoked the exemption; keep the value captured at
+            // process start until a new process start sees the real state.
+            live == false && known != true -> {
+                if (awaitBatteryCheck && BackgroundAccess.batteryStateHiddenWhileRunning) {
+                    // The vendor screen cannot be read while the VPN runs, so
+                    // trust the visit to the "allow in background" screen
+                    // instead of keeping the stale warning.
+                    routingSettings.batteryOptimizationIgnoredLastKnown = true
+                    batteryOptimizationIgnored = true
+                } else {
+                    routingSettings.batteryOptimizationIgnoredLastKnown = false
+                    batteryOptimizationIgnored = false
+                }
+            }
+            else -> batteryOptimizationIgnored = known ?: live
+        }
+        awaitBatteryCheck = false
+    }
+
     // The exemption can also be changed from the system settings app, so
     // re-read it every time the UI comes back to the foreground. Use the
     // Compose lifecycle owner: LocalContext may be a ContextThemeWrapper, not
@@ -371,7 +404,7 @@ private fun ProtoGridApp(
                 autoStart = routingSettings.autoStart
                 autoStartAllowed = BackgroundAccess.autoStartAllowed(context)
                 notificationsAllowed = areNotificationsAllowed(context)
-                batteryOptimizationIgnored = BackgroundAccess.batteryOptimizationIgnored(context)
+                refreshBatteryStatus()
                 legacyAlwaysOn = isAlwaysOnVpnEnabled(context)
                 knownAlwaysOn = routingSettings.alwaysOnLastKnown
                 alwaysOnCheckedAt = routingSettings.alwaysOnCheckedAt
@@ -459,14 +492,16 @@ private fun ProtoGridApp(
     val batteryRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        batteryOptimizationIgnored = BackgroundAccess.batteryOptimizationIgnored(context)
+        refreshBatteryStatus()
     }
 
     fun requestBatteryExemption() {
+        awaitBatteryCheck = true
         val launched = runCatching {
             batteryRequest.launch(BackgroundAccess.requestIgnoreBatteryIntent(context))
         }.isSuccess
         if (!launched && !BackgroundAccess.openBatterySettings(context)) {
+            awaitBatteryCheck = false
             notice = "Не удалось открыть настройки батареи"
         }
     }
@@ -2214,7 +2249,7 @@ private fun ServersScreen(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "${profiles.size} ${profilesWord(profiles.size)}" +
-                        if (BuildConfig.LITE_CORE) " · только VLESS/TCP" else "",
+                        if (BuildConfig.LITE_CORE) " · VLESS/TCP + Hysteria2" else "",
                     color = Pg.faint,
                     fontFamily = Inter,
                     fontSize = 12.sp,
@@ -2691,7 +2726,7 @@ private fun EmptyServers(onAdd: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (BuildConfig.LITE_CORE) {
-                    "Добавьте VLESS-ссылку или подписку. Lite работает только с VLESS/Reality по TCP."
+                    "Добавьте VLESS- или Hysteria2-ссылку, подписку. Lite работает с VLESS/Reality по TCP и Hysteria2."
                 } else {
                     "Добавьте share-ссылки, подписку или .ovpn: vless, vmess, trojan, ss, hy2"
                 },
@@ -2902,7 +2937,7 @@ private fun AddDialog(
                 text = when {
                     subscription -> "Похоже на подписку: серверы загрузятся по HTTPS и будут обновляться автоматически."
                     text.isNotBlank() -> "Будет добавлен сервер или несколько ссылок."
-                    lite -> "Lite принимает только VLESS/Reality по TCP."
+                    lite -> "Lite принимает VLESS/Reality по TCP и Hysteria2."
                     else -> "Формат определится сам: ссылка, подписка, Clash YAML или .ovpn."
                 },
                 color = if (subscription) Pg.accent2 else Pg.faint,

@@ -2,7 +2,7 @@
 
 **ProtoGrid** — нативный кроссплатформенный клиент для прокси на Rust. Интерфейс построен на **egui/eframe**: без WebView, HTML, JavaScript и Node.js. Приложение само генерирует конфигурации и запускает **sing-box** или **Xray-core**, а вы управляете серверами, подписками, маршрутизацией и режимом подключения из одного окна.
 
-**Статус:** релиз [v0.10.2](https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.10.2).
+**Статус:** релиз [v0.11.0](https://github.com/GimmickFive/ProtoGrid/releases/tag/v0.11.0).
 
 **Сайт:** <https://gimmickfive.github.io/ProtoGrid/> · **Релизы:** <https://github.com/GimmickFive/ProtoGrid/releases>
 
@@ -22,7 +22,7 @@
 - **Импорт**: одно поле для ссылок, URL подписки, Clash YAML и профиля `.ovpn` — формат определяется автоматически. QR-код можно отсканировать камерой (Android) или распознать из изображения (Android и ПК); вставка из буфера и выбор файла `.ovpn` — отдельными кнопками.
 - **Подписки**: base64, списки ссылок, Clash/Clash.Meta YAML, трафик и срок из `subscription-userinfo`. На Android обновления идут через WorkManager в фоне, у каждой подписки свой интервал (1 ч — 7 дн.), уведомления, обновление и автоподключение при открытии. Панели с обязательным HWID (Remnawave и совместимые) получают стабильный `x-hwid` устройства, поэтому подписка не отваливается с `404`. Ссылка подписки принимается только по HTTPS, чтобы токен не уходил открытым текстом.
 - **Настройки**: экспорт и импорт JSON с настройками, правилами и профилями маршрутизации. Серверы, UUID, пароли и токены подписок в файл не попадают.
-- **Три ядра, у ядра ProtoGrid два варианта**: ProtoGrid-core (обычный — XHTTP/MASQUE/XDRIVE, и Lite — только VLESS/Reality по TCP с TUN и mixed), sing-box и Xray-core — у каждого свой бинарник и путь, автоопределение версии; стоковые ядра можно скачать с GitHub.
+- **Три ядра, у ядра ProtoGrid два варианта**: ProtoGrid-core (обычный — XHTTP/MASQUE/XDRIVE, и Lite — VLESS/Reality по TCP и Hysteria2 с TUN и mixed), sing-box и Xray-core — у каждого свой бинарник и путь, автоопределение версии; стоковые ядра можно скачать с GitHub.
 - **Обновления**: проверка новых релизов ProtoGrid, sing-box и Xray-core на GitHub при запуске и по кнопке. Файл скачивается только после подтверждения, с проверкой размера и SHA-256. На Windows кнопка «Установить и перезапустить» сама закрывает приложение, ставит `setup.exe` в тихом режиме или распаковывает portable-zip и запускает ProtoGrid снова. Android-клиент открывает страницу релиза, APK ставится вручную. ProtoGrid-core входит в сборку и обновляется вместе с приложением.
 - **OpenVPN**: через штатный endpoint sing-box 1.14+ (`with_openvpn`), только на sing-box-подобных ядрах; внешний бинарник `openvpn` не нужен.
 - **Подключение**: системный прокси (Windows / GNOME / KDE / macOS), TUN (sing-box), локальные HTTP/SOCKS-порты. Автовыбор сервера: на Xray доступны стратегии `leastPing`, `leastLoad`, `random` и `roundRobin`, на sing-box — `urltest`; интервал проверки и запас переключения настраиваются.
@@ -84,7 +84,7 @@
   - **Xray-core** (проверено на 26.11.9).
 - **OpenVPN** — только sing-box 1.14+ с тегом сборки `with_openvpn`: подходят официальные релизы, ProtoGrid-core собирается с этим тегом. Xray-core OpenVPN не поддерживает.
 
-Стоковые ядра можно скачать в **Настройки → Подключение** или указать путь вручную. Оба варианта ProtoGrid-core поставляются рядом с приложением как `protogrid-core.exe` и `protogrid-core-lite.exe` (Windows) или `protogrid-core` и `protogrid-core-lite` (Linux) и подхватываются автоматически. В настройках выбирается один пункт «ProtoGrid», внутри которого переключается обычный вариант и Lite. Lite понимает только VLESS/Reality по TCP, зато меньше и быстрее собирается; TUN и mixed-порт в нём сохранены.
+Стоковые ядра можно скачать в **Настройки → Подключение** или указать путь вручную. Оба варианта ProtoGrid-core поставляются рядом с приложением как `protogrid-core.exe` и `protogrid-core-lite.exe` (Windows) или `protogrid-core` и `protogrid-core-lite` (Linux) и подхватываются автоматически. В настройках выбирается один пункт «ProtoGrid», внутри которого переключается обычный вариант и Lite. Lite понимает VLESS/Reality по TCP и Hysteria2, зато меньше и быстрее собирается; TUN и mixed-порт в нём сохранены.
 
 ## Сборка и запуск
 
@@ -121,13 +121,13 @@ cargo build --release -p protogrid-desktop --target x86_64-pc-windows-gnu
 
 На macOS `.app` и `.dmg` собирает `apps/protogrid-desktop/scripts/macos-bundle.sh`; workflow `.github/workflows/macos.yml` делает это по тегу `v*` для arm64 и x64 и публикует архивы как артефакты CI.
 
-Ядра форка собирает `scripts/build-fork.sh`: полный ProtoGrid-core (все протоколы и транспорты) и ProtoGrid-core Lite (`protogrid_lite`, только VLESS/Reality по TCP) под Linux, Windows и macOS.
+Ядра форка собирает `scripts/build-fork.sh`: полный ProtoGrid-core (все протоколы и транспорты) и ProtoGrid-core Lite (`protogrid_lite`, VLESS/Reality по TCP и Hysteria2) под Linux, Windows и macOS.
 
 ### Android (APK)
 
 Android-клиент — отдельный MVP в `apps/protogrid-android` (Android 8.0+, `arm64-v8a`): подключение, серверы и подписки, импорт ссылок и QR-кодов, per-app VPN, маршрутизация по трафику (включая GeoIP/GeoSite), графики, «Всегда включённый VPN», автозапуск, виджет и плитка быстрых настроек. Kotlin/Compose, `VpnService` и ProtoGrid-core (`libbox`); ссылки и конфиги разбирает общий `protogrid-core` через `crates/protogrid-mobile` (JNI). Релиз собирается под `arm64-v8a`, для эмулятора — `x86_64`.
 
-В одном релизе выходят два APK с одним ядром внутри: обычный `ProtoGrid-<версия>-arm64-v8a.apk` и лёгкий `ProtoGrid-<версия>-lite-arm64-v8a.apk`. Lite-ядро понимает только VLESS/Reality по TCP, зато занимает меньше места; у него отдельный `applicationId` (`app.protogrid.client.lite`), поэтому оба варианта можно держать установленными рядом.
+В одном релизе выходят два APK с одним ядром внутри: обычный `ProtoGrid-<версия>-arm64-v8a.apk` и лёгкий `ProtoGrid-<версия>-lite-arm64-v8a.apk`. Lite-ядро понимает VLESS/Reality по TCP и Hysteria2, зато занимает меньше места; у него отдельный `applicationId` (`app.protogrid.client.lite`), поэтому оба варианта можно держать установленными рядом.
 
 ```bash
 # libbox (полный и Lite) + Rust-мост

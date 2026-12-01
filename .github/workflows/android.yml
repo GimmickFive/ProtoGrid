@@ -81,7 +81,7 @@ jobs:
           go run ./cmd/internal/build_libbox -target android -platform android/arm64 \
             -output libbox.aar
           go run ./cmd/internal/build_libbox -target android -platform android/arm64 \
-            -tags "protogrid_lite,with_utls,with_clash_api,with_gvisor" \
+            -tags "protogrid_lite,with_quic,with_utls,with_clash_api,with_gvisor" \
             -output libbox-lite.aar -legacy=false
           for aar in libbox.aar libbox-lite.aar; do
             jar tf "$aar" | grep -x "jni/arm64-v8a/libbox.so" >/dev/null || {

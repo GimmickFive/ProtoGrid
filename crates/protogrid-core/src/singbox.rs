@@ -234,6 +234,11 @@ pub fn build_config_with_capabilities(
             ],
             "final": "dns-remote",
             "strategy": strategy,
+            // Зависший DoH-сервер не должен съедать весь бюджет запроса:
+            // одна попытка ограничена, а просроченный ответ отдаётся сразу,
+            // пока кэш обновляется в фоне.
+            "timeout": "8s",
+            "optimistic": {"enabled": true, "timeout": "1h"},
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
@@ -337,6 +342,8 @@ fn remote_dns(settings: &Settings, capabilities: CoreCapabilities) -> Value {
         object.insert("tag".into(), json!("dns-remote"));
         object.insert("server".into(), json!(server));
         object.insert("detour".into(), json!("proxy"));
+        // Висящий TCP-коннект к резолверу обрывается сам, а не держит запрос.
+        object.insert("connect_timeout".into(), json!("3s"));
         if let Some(port) = url.port() {
             object.insert("server_port".into(), json!(port));
         }
@@ -344,6 +351,11 @@ fn remote_dns(settings: &Settings, capabilities: CoreCapabilities) -> Value {
             let path = url.path();
             if !path.is_empty() && path != "/" {
                 object.insert("path".into(), json!(path));
+            }
+            if capabilities.dns_fallback {
+                if let Some(fallback) = fallback_dns_server(server) {
+                    object.insert("fallback_server".into(), json!(fallback));
+                }
             }
         }
         return Value::Object(object);
@@ -355,6 +367,25 @@ fn remote_dns(settings: &Settings, capabilities: CoreCapabilities) -> Value {
         "server": if spec.is_empty() { "1.1.1.1" } else { spec },
         "detour": "proxy",
     })
+}
+
+/// Второй резолвер для DoH: другой публичный провайдер, чтобы один залипший
+/// апстрим не вешал все имена. Для произвольных (в том числе своих) серверов
+/// фолбэк не подставляем — иначе запросы утекали бы к чужому провайдеру.
+fn fallback_dns_server(server: &str) -> Option<&'static str> {
+    let host = server.trim().trim_end_matches('.').to_ascii_lowercase();
+    let is_cloudflare = matches!(
+        host.as_str(),
+        "1.1.1.1" | "1.0.0.1" | "cloudflare-dns.com" | "one.one.one.one"
+    );
+    let is_google = matches!(host.as_str(), "8.8.8.8" | "8.8.4.4" | "dns.google");
+    if is_cloudflare {
+        Some("8.8.8.8")
+    } else if is_google {
+        Some("1.1.1.1")
+    } else {
+        None
+    }
 }
 
 fn tls_object(server: &Server, capabilities: CoreCapabilities) -> Option<Value> {
@@ -860,6 +891,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -906,6 +939,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -919,9 +954,10 @@ mod tests {
     }
 
     #[test]
-    fn lite_core_accepts_only_vless_over_tcp() {
+    fn lite_core_accepts_vless_and_hysteria2() {
         let lite = CoreCapabilities {
             vless_only: true,
+            hysteria2: true,
             ..Default::default()
         };
         let server = sample_server();
@@ -935,22 +971,39 @@ mod tests {
         vmess.protocol = Protocol::Vmess;
         assert!(vmess.validate_with(CoreKind::Singbox, lite).is_err());
 
-        let mut other = sample_server();
-        other.id = "srv-2".into();
-        other.protocol = Protocol::Vmess;
+        let mut hy = Server::new(Protocol::Hysteria2);
+        hy.id = "srv-hy".into();
+        hy.name = "HY".into();
+        hy.address = "hy.example.com".into();
+        hy.port = 443;
+        hy.password = "secret".into();
+        hy.security = Security::Tls;
+        hy.sni = "hy.example.com".into();
+        assert!(hy.validate_with(CoreKind::Singbox, lite).is_ok());
+
+        // Older Lite cores (.6-lite.1) do not register Hysteria2.
+        let old_lite = CoreCapabilities {
+            vless_only: true,
+            ..Default::default()
+        };
+        assert!(hy.validate_with(CoreKind::Singbox, old_lite).is_err());
+
         let config = build_config_with_capabilities(
-            &[server, other],
+            &[server, hy],
             "srv-1",
             &Settings::default(),
             &[],
-            Some("1.14.4-protogrid.5-lite.1"),
+            Some("1.14.4-protogrid.6-lite.2"),
             None,
             lite,
         )
         .unwrap();
         let outbounds = config["outbounds"].as_array().unwrap();
-        assert!(outbounds.iter().all(|outbound| outbound["type"] != "vmess"));
+        assert!(outbounds
+            .iter()
+            .any(|outbound| outbound["type"] == "hysteria2"));
         assert!(outbounds.iter().any(|outbound| outbound["type"] == "vless"));
+        assert!(outbounds.iter().all(|outbound| outbound["type"] != "vmess"));
     }
 
     #[test]
@@ -1040,6 +1093,108 @@ mod tests {
             .find(|outbound| outbound["tag"] == "srv-1")
             .unwrap();
         assert!(outbound.get("domain_resolver").is_none());
+    }
+
+    #[test]
+    fn doh_uses_bounded_attempt_and_fallback_resolver() {
+        let settings = Settings::default();
+        assert!(
+            settings.dns_remote.contains("1.1.1.1"),
+            "по умолчанию ждём Cloudflare, иначе тест ниже проверяет не то: {}",
+            settings.dns_remote
+        );
+        let capabilities = CoreCapabilities {
+            dns_fallback: true,
+            ..CoreCapabilities::default()
+        };
+        let config = build_config_with_capabilities(
+            &[sample_server()],
+            "srv-1",
+            &settings,
+            &[],
+            None,
+            None,
+            capabilities,
+        )
+        .unwrap();
+        assert_eq!(config["dns"]["timeout"], "8s");
+        assert_eq!(config["dns"]["optimistic"]["enabled"], true);
+        let remote = dns_remote_server(&config);
+        assert_eq!(remote["connect_timeout"], "3s");
+        assert_eq!(remote["fallback_server"], "8.8.8.8");
+    }
+
+    #[test]
+    fn doh_fallback_is_skipped_for_old_cores_and_custom_resolvers() {
+        // Ядро без поддержки поля: конфиг обязан остаться прежним, иначе
+        // sing-box не запустится на "unknown field".
+        let config = build_config(
+            &[sample_server()],
+            "srv-1",
+            &Settings::default(),
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(dns_remote_server(&config).get("fallback_server").is_none());
+
+        // Свой резолвер не подменяем чужим провайдером.
+        let capabilities = CoreCapabilities {
+            dns_fallback: true,
+            ..CoreCapabilities::default()
+        };
+        let mut settings = Settings {
+            dns_remote: "https://77.88.8.8/dns-query".into(),
+            ..Settings::default()
+        };
+        let config = build_config_with_capabilities(
+            &[sample_server()],
+            "srv-1",
+            &settings,
+            &[],
+            None,
+            None,
+            capabilities,
+        )
+        .unwrap();
+        assert!(dns_remote_server(&config).get("fallback_server").is_none());
+
+        // А известному публичному — да, на второго провайдера.
+        settings.dns_remote = "https://8.8.8.8/dns-query".into();
+        let config = build_config_with_capabilities(
+            &[sample_server()],
+            "srv-1",
+            &settings,
+            &[],
+            None,
+            None,
+            capabilities,
+        )
+        .unwrap();
+        assert_eq!(dns_remote_server(&config)["fallback_server"], "1.1.1.1");
+
+        settings.dns_remote = "https://cloudflare-dns.com/dns-query".into();
+        let config = build_config_with_capabilities(
+            &[sample_server()],
+            "srv-1",
+            &settings,
+            &[],
+            None,
+            None,
+            capabilities,
+        )
+        .unwrap();
+        assert_eq!(dns_remote_server(&config)["fallback_server"], "8.8.8.8");
+    }
+
+    fn dns_remote_server(config: &Value) -> &Value {
+        config["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|server| server["tag"] == "dns-remote")
+            .expect("сервер dns-remote в конфиге")
     }
 
     #[test]
@@ -1213,6 +1368,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1416,6 +1573,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1466,6 +1625,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1515,6 +1676,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();
@@ -1557,6 +1720,8 @@ mod tests {
                 noise: true,
                 openvpn: true,
                 vless_only: false,
+                dns_fallback: false,
+                hysteria2: true,
             },
         )
         .unwrap();

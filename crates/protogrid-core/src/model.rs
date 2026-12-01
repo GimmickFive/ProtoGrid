@@ -203,9 +203,17 @@ pub struct CoreCapabilities {
     /// OpenVPN client endpoint (`openvpn-client`). Requires sing-box 1.14+
     /// built with `with_openvpn` or ProtoGrid-core.
     pub openvpn: bool,
-    /// ProtoGrid-core Lite: only VLESS over plain TCP is registered. Other
-    /// protocols and transports are rejected before the config is written.
+    /// Bounded DoH attempts plus a second resolver (`fallback_server`).
+    /// ProtoGrid-core 1.14.4-protogrid.6+; older cores reject the field.
+    pub dns_fallback: bool,
+    /// ProtoGrid-core Lite: only VLESS over plain TCP and Hysteria2 are
+    /// registered. Other protocols and transports are rejected before the
+    /// config is written.
     pub vless_only: bool,
+    /// Hysteria2 outbound (QUIC). Lite gained it in core build
+    /// `1.14.4-protogrid.6-lite.2`; full ProtoGrid-core and stock sing-box
+    /// always have it, Xray does not.
+    pub hysteria2: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -565,10 +573,16 @@ impl Server {
         {
             return Err("Reality поддерживается только для VLESS и VMess".into());
         }
-        if capabilities.vless_only && self.protocol != Protocol::Vless {
-            return Err("ProtoGrid-core Lite поддерживает только VLESS".into());
+        if capabilities.vless_only
+            && self.protocol != Protocol::Vless
+            && !(capabilities.hysteria2 && self.protocol == Protocol::Hysteria2)
+        {
+            return Err("ProtoGrid-core Lite поддерживает только VLESS и Hysteria2".into());
         }
-        if capabilities.vless_only && self.transport != Transport::Tcp {
+        if capabilities.vless_only
+            && self.protocol != Protocol::Hysteria2
+            && self.transport != Transport::Tcp
+        {
             return Err("ProtoGrid-core Lite поддерживает только транспорт TCP".into());
         }
         if self.transport == Transport::Xhttp && core.is_singbox_like() && !capabilities.xhttp {

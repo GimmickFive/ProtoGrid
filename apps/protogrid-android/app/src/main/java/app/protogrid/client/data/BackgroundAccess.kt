@@ -51,6 +51,20 @@ object BackgroundAccess {
     }.getOrNull()
 
     /**
+     * HyperOS drops a running app from the DeviceIdle whitelist, so
+     * [batteryOptimizationIgnored] flips to false while the VPN process is
+     * alive even when the user selected "No restrictions". On these ROMs a
+     * visit to the battery screen is the only confirmation the app can get.
+     */
+    val batteryStateHiddenWhileRunning: Boolean
+        get() {
+            val manufacturer = Build.MANUFACTURER.lowercase()
+            return manufacturer.contains("xiaomi") ||
+                manufacturer.contains("redmi") ||
+                manufacturer.contains("poco")
+        }
+
+    /**
      * The system dialog that asks for the battery-optimization exemption.
      * Requires REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in the manifest. Some
      * vendor ROMs do not handle it, so callers must have a fallback.

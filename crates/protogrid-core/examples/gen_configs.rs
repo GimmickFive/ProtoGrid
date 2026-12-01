@@ -129,6 +129,8 @@ fn main() {
             noise: true,
             openvpn: true,
             vless_only: false,
+            dns_fallback: false,
+            hysteria2: true,
         },
     )
     .unwrap();

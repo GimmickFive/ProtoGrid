@@ -1,0 +1,68 @@
+From d07cbbe99341820e9d2d2bf3fb37a5ae18e3aec5 Mon Sep 17 00:00:00 2001
+From: ProtoGrid <dev@protogrid.local>
+Date: Tue, 1 Dec 2026 14:15:52 +0300
+Subject: include: enable Hysteria2 in ProtoGrid-core Lite
+
+---
+ include/registry_lite.go          |  8 +++++---
+ transport/v2ray/transport_lite.go | 19 +++++++++++++++++++
+ 2 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/include/registry_lite.go b/include/registry_lite.go
+index 4a3f486..6a038f8 100644
+--- a/include/registry_lite.go
++++ b/include/registry_lite.go
+@@ -19,14 +19,15 @@ import (
+ 	"github.com/sagernet/sing-box/protocol/block"
+ 	"github.com/sagernet/sing-box/protocol/direct"
+ 	"github.com/sagernet/sing-box/protocol/group"
++	"github.com/sagernet/sing-box/protocol/hysteria2"
+ 	"github.com/sagernet/sing-box/protocol/mixed"
+ 	"github.com/sagernet/sing-box/protocol/tun"
+ 	"github.com/sagernet/sing-box/protocol/vless"
+ )
+ 
+-// ProtoGrid-core Lite build: only the pieces needed by a VLESS/Reality
+-// client. Keeping this registry separate lets the Go linker drop every other
+-// protocol and transport, which is where most of the binary size comes from.
++// ProtoGrid-core Lite build: VLESS/Reality over TCP plus Hysteria2 (QUIC).
++// Keeping this registry separate lets the Go linker drop every other protocol
++// and transport, which is where most of the binary size comes from.
+ func Context(ctx context.Context) context.Context {
+ 	return box.Context(ctx, InboundRegistry(), OutboundRegistry(), EndpointRegistry(), DNSTransportRegistry(), ServiceRegistry(), CertificateProviderRegistry())
+ }
+@@ -51,6 +52,7 @@ func OutboundRegistry() *outbound.Registry {
+ 	group.RegisterURLTest(registry)
+ 
+ 	vless.RegisterOutbound(registry)
++	hysteria2.RegisterOutbound(registry)
+ 
+ 	return registry
+ }
+diff --git a/transport/v2ray/transport_lite.go b/transport/v2ray/transport_lite.go
+index 6470f95..b09e147 100644
+--- a/transport/v2ray/transport_lite.go
++++ b/transport/v2ray/transport_lite.go
+@@ -30,3 +30,22 @@ func NewClientTransport(ctx context.Context, dialer N.Dialer, serverAddr M.Socks
+ 	}
+ 	return nil, E.New("V2Ray transport is not included in ProtoGrid-core Lite: " + options.Type)
+ }
++
++// QUIC constructors are registered by transport/v2rayquic when the build has
++// with_quic (Lite needs it for Hysteria2). V2Ray's own QUIC transport is not
++// used by Lite, but the symbol must exist so the package still links.
++type ServerConstructor[O any] func(ctx context.Context, logger logger.ContextLogger, options O, tlsConfig tls.ServerConfig, handler adapter.V2RayServerTransportHandler) (adapter.V2RayServerTransport, error)
++type ClientConstructor[O any] func(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options O, tlsConfig tls.Config) (adapter.V2RayClientTransport, error)
++
++func RegisterQUICConstructor(server ServerConstructor[option.V2RayQUICOptions], client ClientConstructor[option.V2RayQUICOptions]) {
++	_ = server
++	_ = client
++}
++
++func NewQUICServer(ctx context.Context, logger logger.ContextLogger, options option.V2RayQUICOptions, tlsConfig tls.ServerConfig, handler adapter.V2RayServerTransportHandler) (adapter.V2RayServerTransport, error) {
++	return nil, E.New("V2Ray QUIC transport is not included in ProtoGrid-core Lite")
++}
++
++func NewQUICClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayQUICOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
++	return nil, E.New("V2Ray QUIC transport is not included in ProtoGrid-core Lite")
++}

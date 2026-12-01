@@ -3,6 +3,8 @@ package app.protogrid.client
 import android.app.Application
 import android.os.Build
 import android.util.Log
+import app.protogrid.client.data.AndroidSettings
+import app.protogrid.client.data.BackgroundAccess
 import app.protogrid.client.data.SubscriptionScheduler
 import app.protogrid.client.data.SubscriptionWorker
 import app.protogrid.client.vpn.TrafficMonitor
@@ -19,6 +21,13 @@ class ProtoGridApplication : Application() {
         // The VPN service may be restarted by the system after the process was
         // killed; restore chart history before any UI or widget reads it.
         TrafficMonitor.restore(this)
+        // HyperOS drops running apps from the DeviceIdle whitelist. This is the
+        // only reliable moment to read the real battery-exemption state: right
+        // after the process starts and before the system hides the entry.
+        runCatching {
+            AndroidSettings(this).batteryOptimizationIgnoredLastKnown =
+                BackgroundAccess.batteryOptimizationIgnored(this)
+        }.onFailure { Log.w(TAG, "battery status check failed", it) }
         setupLibbox()
         SubscriptionWorker.ensureChannel(this)
         // WorkManager persists periodic work across reboots, but re-syncing on
