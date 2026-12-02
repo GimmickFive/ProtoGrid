@@ -15,8 +15,17 @@ data class ProfileSummary(
     val protocol: String,
     val address: String,
     val port: Int,
-    /** ISO 3166-1 alpha-2 code from GeoIP, empty when not resolved yet. */
+    /**
+     * Country shown on the badge: the measured exit when available, otherwise
+     * the resolver result (label, route or GeoIP).
+     */
     val country: String = "",
+    /**
+     * Country measured through the tunnel after connecting. Empty until the
+     * first check, and the only trustworthy code for chained and `auto`
+     * entries — GeoIP sees the RU gateway, not the exit.
+     */
+    val exitCountry: String = "",
 ) {
     val endpoint: String
         get() = if (address.contains(':')) "[$address]:$port" else "$address:$port"
@@ -83,6 +92,7 @@ class ProfileStore(context: Context) {
                         address = item.optString("address"),
                         port = item.optInt("port"),
                         country = exit ?: normalizeCountry(item.optString("country")).orEmpty(),
+                        exitCountry = exit.orEmpty(),
                     ),
                 )
             }
