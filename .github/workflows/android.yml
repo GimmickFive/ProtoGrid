@@ -51,13 +51,20 @@ jobs:
           cache: true
           cache-dependency-path: forks/sing-box/go.sum
 
+      - name: Cache Go build artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ hashFiles('forks/sing-box/go.sum', 'docs/patches/*.patch') }}
+          restore-keys: go-build-${{ runner.os }}-
+
       - name: Cache libbox
         uses: actions/cache@v4
         with:
           path: |
             forks/sing-box/libbox.aar
             forks/sing-box/libbox-lite.aar
-          key: libbox-arm64-${{ hashFiles('docs/patches/*.patch') }}
+          key: libbox-arm64-${{ hashFiles('docs/patches/*.patch', '.github/workflows/android.yml', '.github/workflows/libbox.yml') }}
 
       - name: Check cached libbox
         id: libbox
@@ -164,7 +171,19 @@ jobs:
       # Full-сборка вшивает список РКН. Файл в git не хранится (12 МБ, меняется
       # еженедельно), а наша раздача закрыта IP-фильтром и ключом подписки —
       # поэтому собираем набор прямо здесь из публичного реестра.
+      - name: Week of year
+        id: week
+        run: echo "week=$(date +%Y-%W)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache RKN ruleset
+        id: rkn
+        uses: actions/cache@v4
+        with:
+          path: assets/rulesets/geosite-rkn-ru.srs
+          key: rkn-${{ hashFiles('scripts/build-rkn-ruleset.py') }}-${{ steps.week.outputs.week }}
+
       - name: Build RKN ruleset for the full APK
+        if: steps.rkn.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -182,6 +201,8 @@ jobs:
           cp /tmp/rkn/rkn.srs assets/rulesets/geosite-rkn-ru.srs
           ls -lh assets/rulesets/geosite-rkn-ru.srs
 
+      - uses: gradle/actions/setup-gradle@v4
+
       - name: Build release APKs
         working-directory: apps/protogrid-android
         env:
@@ -197,7 +218,7 @@ jobs:
             export PROTOGRID_REQUIRE_RELEASE_KEY=1
           fi
           chmod +x gradlew
-          ./gradlew :app:assembleStandardRelease :app:assembleLiteRelease --no-daemon
+          ./gradlew :app:assembleStandardRelease :app:assembleLiteRelease --build-cache
 
       - name: Collect APKs
         run: |
