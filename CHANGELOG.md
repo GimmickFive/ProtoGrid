@@ -7,6 +7,15 @@
 выпуска, порядок действий — в [docs/releasing.md](docs/releasing.md), правила
 нумерации и каналов — в [docs/versioning.md](docs/versioning.md).
 
+## [0.11.3] — 2026-12-02
+
+### Изменено
+
+- **Android: подписка сначала скачивается напрямую, VPN — только как fallback.**
+  Прямой запрос быстрее и работает на большинстве сетей. Если он не прошёл
+  (оператор блокирует домен подписки), при активном туннеле повторяем запрос
+  через локальный mixed-вход ядра (`127.0.0.1:2081`).
+
 ## [0.11.2] — 2026-12-02
 
 ### Изменено
@@ -821,7 +830,8 @@
 - Журнал дублировал префикс ядра в каждой строке.
 - Портативный профиль больше не попадает в zip-архив.
 
-[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.2...dev
+[Unreleased]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.3...dev
+[0.11.3]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/GimmickFive/ProtoGrid/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/GimmickFive/ProtoGrid/compare/v0.10.2...v0.11.0
