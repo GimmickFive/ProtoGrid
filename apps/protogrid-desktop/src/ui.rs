@@ -1121,6 +1121,11 @@ fn plain_name(server: &Server) -> String {
 }
 
 fn server_badge(server: &Server) -> String {
+    // `auto` entries have no country of their own: the entry is in RU while
+    // traffic leaves elsewhere. Keep a neutral marker until the exit is measured.
+    if server.exit_country.trim().is_empty() && protogrid_core::geo::is_dynamic_name(&server.name) {
+        return "AUTO".into();
+    }
     if let Some(code) = server_country(server) {
         return code;
     }
@@ -3132,9 +3137,14 @@ fn server_row(
             ui.set_min_width(widths.server);
             ui.spacing_mut().item_spacing.x = 11.0;
             let code = server_country(server);
+            // A provider-side "auto" entry names no country: the badge keeps
+            // the marker instead of the GeoIP flag of the entry point (all
+            // chained entries live in RU while traffic leaves from DE/US/SE).
+            let auto = server.exit_country.trim().is_empty()
+                && protogrid_core::geo::is_dynamic_name(&server.name);
             let flag = code
                 .as_deref()
-                .filter(|code| crate::flags::index(code).is_some());
+                .filter(|code| !auto && crate::flags::index(code).is_some());
             let (badge, _) = if flag.is_some() {
                 ui.allocate_exact_size(Vec2::new(52.0, 30.0), Sense::hover())
             } else {
@@ -3160,6 +3170,15 @@ fn server_row(
                         code,
                         FontId::monospace(10.0),
                         p.muted,
+                    );
+                }
+                _ if auto => {
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        egui_phosphor::regular::LIGHTNING,
+                        FontId::new(15.0, FontFamily::Proportional),
+                        p.accent,
                     );
                 }
                 _ => {

@@ -306,11 +306,17 @@ fun ServerRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val flag = countryFlag(profile.country)
-                val name = if (flag.isEmpty()) profile.name else cleanServerName(profile.name)
-                if (flag.isNotEmpty()) {
+                // A provider-side "auto" entry names no country: keep its
+                // marker instead of the GeoIP flag of the entry point, which is
+                // always RU for our chain while traffic leaves from DE/US/SE.
+                val dynamic = profile.exitCountry.isEmpty() && isDynamicName(profile.name)
+                val marker = if (dynamic) autoMarker(profile.name) else ""
+                val flag = if (dynamic) "" else countryFlag(profile.country)
+                val badge = if (dynamic) marker else flag
+                val name = if (badge.isEmpty()) profile.name else cleanServerName(profile.name)
+                if (badge.isNotEmpty()) {
                     Text(
-                        text = flag,
+                        text = badge,
                         fontSize = 15.sp,
                         maxLines = 1,
                     )
@@ -390,11 +396,43 @@ fun StatTile(
 
 private val FLAG_EMOJI = Regex("[\uD83C][\uDDE6-\uDDFF]")
 
+/** Words providers use for an automatic exit (`⚡ Автовыбор`, `Auto`). */
+private val DYNAMIC_WORDS = listOf(
+    "автовыбор", "авто", "автоматически", "auto", "automatic", "лучший", "best",
+)
+
+/**
+ * Leading emoji that marks an automatic entry (`⚡`, `🌍`, `⭐`), or "" when the
+ * name starts with something else. Flags are excluded: a flag is a country,
+ * not a marker.
+ */
+internal fun autoMarker(name: String): String {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return ""
+    val code = trimmed.codePointAt(0)
+    if (code in 0x1F1E6..0x1F1FF) return ""
+    val marker = code in 0x2190..0x2BFF || code in 0x1F000..0x1FAFF
+    if (!marker) return ""
+    return String(Character.toChars(code))
+}
+
+/** True when the name marks an automatic entry instead of a country. */
+internal fun isDynamicName(name: String): Boolean {
+    if (autoMarker(name).isNotEmpty()) return true
+    val lower = name.trim().lowercase()
+    return DYNAMIC_WORDS.any { lower.startsWith(it) }
+}
+
 /** Removes the provider's flag emoji: the GeoIP flag is drawn separately. */
-internal fun cleanServerName(name: String): String =
-    name.replace(FLAG_EMOJI, "")
+internal fun cleanServerName(name: String): String {
+    var text = name.replace(FLAG_EMOJI, "")
+    val marker = autoMarker(text)
+    if (marker.isNotEmpty()) text = text.trimStart().removePrefix(marker)
+    return text
         .replace(Regex("\\s+"), " ")
-        .trim(' ', '·', '|', '/', '-')
+        // A variation selector survives the marker itself: `⚡️` is U+26A1 U+FE0F.
+        .trim(' ', '\uFE0F', '·', '|', '/', '-')
+}
 
 /** Regional-indicator pair for an ISO code, e.g. "DE" -> 🇩🇪. */
 internal fun countryFlag(code: String): String {

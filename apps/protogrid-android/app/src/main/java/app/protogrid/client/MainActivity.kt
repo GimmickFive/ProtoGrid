@@ -119,8 +119,10 @@ import app.protogrid.client.ui.Pg
 import app.protogrid.client.ui.PrimaryButton
 import app.protogrid.client.ui.ProtocolBadge
 import app.protogrid.client.ui.ProtoGridTheme
+import app.protogrid.client.ui.autoMarker
 import app.protogrid.client.ui.cleanServerName
 import app.protogrid.client.ui.countryFlag
+import app.protogrid.client.ui.isDynamicName
 import app.protogrid.client.ui.RoutingScreen
 import app.protogrid.client.ui.SectionLabel
 import app.protogrid.client.ui.ServerRow
@@ -1331,17 +1333,22 @@ private fun OverviewScreen(
 
                 if (activeProfile != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val flag = countryFlag(activeProfile.country)
-                        if (flag.isNotEmpty()) {
+                        val dynamic =
+                            activeProfile.exitCountry.isEmpty() && isDynamicName(activeProfile.name)
+                        val marker = if (dynamic) autoMarker(activeProfile.name) else ""
+                        val flag =
+                            if (dynamic) "" else countryFlag(activeProfile.country)
+                        val badge = if (dynamic) marker else flag
+                        if (badge.isNotEmpty()) {
                             Text(
-                                text = flag,
+                                text = badge,
                                 fontSize = 17.sp,
                                 maxLines = 1,
                             )
                             Spacer(Modifier.width(7.dp))
                         }
                         Text(
-                            text = if (flag.isEmpty()) {
+                            text = if (badge.isEmpty()) {
                                 activeProfile.name
                             } else {
                                 cleanServerName(activeProfile.name)

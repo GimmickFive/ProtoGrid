@@ -248,6 +248,40 @@ fn emoji_country_code(name: &str) -> Option<String> {
     None
 }
 
+/// Words providers use for an automatic exit (`⚡ Автовыбор`, `Auto`, `Лучший`).
+const DYNAMIC_WORDS: &[&str] = &[
+    "автовыбор",
+    "авто",
+    "автоматически",
+    "auto",
+    "automatic",
+    "лучший",
+    "best",
+];
+
+/// True when the name marks a provider-side automatic entry instead of a
+/// country: a leading non-flag emoji (`⚡`, `🌍`, `⭐`) or an "auto" word.
+///
+/// Such an entry has no country of its own — our chained entries all live in
+/// RU while the traffic leaves from DE/US/SE — so the badge must show the
+/// marker rather than the GeoIP flag of the entry point.
+pub fn is_dynamic_name(name: &str) -> bool {
+    fn regional(c: char) -> bool {
+        ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+    }
+    fn emoji(c: char) -> bool {
+        ('\u{2190}'..='\u{2BFF}').contains(&c) || ('\u{1F000}'..='\u{1FAFF}').contains(&c)
+    }
+    let trimmed = name.trim();
+    if let Some(first) = trimmed.chars().next() {
+        if emoji(first) && !regional(first) {
+            return true;
+        }
+    }
+    let lower = trimmed.to_lowercase();
+    DYNAMIC_WORDS.iter().any(|word| lower.starts_with(word))
+}
+
 /// Accepts names that start with an ISO code such as `DE-1` or `US Frankfurt`,
 /// but not words that merely start with two letters (`Vless-…`).
 fn leading_country_code(name: &str) -> Option<String> {
@@ -529,5 +563,19 @@ mod tests {
         // No GeoIP either: city hints stay inside the label step.
         assert_eq!(server_country("Frankfurt", "", "").as_deref(), Some("DE"));
         assert_eq!(server_country("🇩🇪", "", "").as_deref(), Some("DE"));
+    }
+
+    #[test]
+    fn auto_entries_are_markers_not_countries() {
+        // The names we ship for the "За границу" entry: a bolt, not a flag.
+        assert!(is_dynamic_name("⚡ Автовыбор · Hysteria2"));
+        assert!(is_dynamic_name("🌍 Автовыбор · VLESS"));
+        assert!(is_dynamic_name("Автовыбор · VLESS"));
+        assert!(is_dynamic_name("Auto · DE-US-SE"));
+        // Country labels and route hints are unaffected.
+        assert!(!is_dynamic_name("🇩🇪 Германия · VLESS"));
+        assert!(!is_dynamic_name("RU → DE · vless"));
+        assert!(!is_dynamic_name("Frankfurt"));
+        assert!(!is_dynamic_name("🇺🇸 → интернет · xhttp"));
     }
 }

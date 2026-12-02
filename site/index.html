@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.12.0",
+      "softwareVersion": "0.12.1",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,16 +157,14 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.0</p>
-            <h3>Релиз: страна по реальному выходному IP</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.1</p>
+            <h3>Релиз: автовыбор больше не выглядит российским сервером</h3>
             <p>
-              Флаг сервера теперь определяется по настоящему exit-узлу: после
-              подключения ProtoGrid проверяет IP через туннель и обновляет
-              страну, а до первого замера берёт метку провайдера — как Happ.
-              Понимаются deep links Happ, Hiddify, v2rayN, Clash и sing-box, а
-              провайдер может задать свой <code>ipinfo-url</code>. Для цепочек
-              вроде <code>🇩🇪 RU → DE</code> это убирает «все RU» из GeoIP
-              входного шлюза.
+              У записи «Автовыбор» нет своей страны: вход стоит в RU, а трафик
+              выходит из DE, US или SE. Раньше бейдж брал страну по GeoIP входа
+              и показывал <code>RU</code>; теперь до первого замера там значок
+              автовыбора, а после подключения — настоящая страна выхода.
+              Правило общее для ПК и Android.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
