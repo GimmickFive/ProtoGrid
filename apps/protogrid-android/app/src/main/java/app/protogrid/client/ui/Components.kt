@@ -306,8 +306,18 @@ fun ServerRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val flag = countryFlag(profile.country)
+                val name = if (flag.isEmpty()) profile.name else cleanServerName(profile.name)
+                if (flag.isNotEmpty()) {
+                    Text(
+                        text = flag,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(7.dp))
+                }
                 Text(
-                    text = profile.name,
+                    text = name,
                     modifier = Modifier.weight(1f, fill = false),
                     color = Pg.text,
                     fontFamily = Inter,
@@ -376,4 +386,21 @@ fun StatTile(
             )
         }
     }
+}
+
+private val FLAG_EMOJI = Regex("[\uD83C][\uDDE6-\uDDFF]")
+
+/** Removes the provider's flag emoji: the GeoIP flag is drawn separately. */
+internal fun cleanServerName(name: String): String =
+    name.replace(FLAG_EMOJI, "")
+        .replace(Regex("\\s+"), " ")
+        .trim(' ', '·', '|', '/', '-')
+
+/** Regional-indicator pair for an ISO code, e.g. "DE" -> 🇩🇪. */
+internal fun countryFlag(code: String): String {
+    val upper = code.trim().uppercase()
+    if (upper.length != 2 || upper.any { it !in 'A'..'Z' }) return ""
+    val base = 0x1F1E6
+    return String(Character.toChars(base + (upper[0] - 'A'))) +
+        String(Character.toChars(base + (upper[1] - 'A')))
 }

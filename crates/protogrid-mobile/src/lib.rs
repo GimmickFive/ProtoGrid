@@ -339,7 +339,12 @@ fn prepare_rule_sets_json(
     .to_string())
 }
 
-fn fetch_subscription_json(url: &str, hwid: &str, proxy: &str) -> Result<String, String> {
+fn fetch_subscription_json(
+    url: &str,
+    hwid: &str,
+    proxy: &str,
+    host_ip: &str,
+) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -348,8 +353,10 @@ fn fetch_subscription_json(url: &str, hwid: &str, proxy: &str) -> Result<String,
     let hwid = (!hwid.is_empty()).then_some(hwid);
     let proxy = proxy.trim();
     let proxy = (!proxy.is_empty()).then_some(proxy);
+    let host_ip = host_ip.trim();
+    let host_ip = (!host_ip.is_empty()).then_some(host_ip);
     let fetched = runtime.block_on(protogrid_core::subscription::fetch_subscription_with_hwid(
-        url, hwid, proxy,
+        url, hwid, proxy, host_ip,
     ))?;
     Ok(json!({
         "servers": fetched.servers,
@@ -359,6 +366,48 @@ fn fetch_subscription_json(url: &str, hwid: &str, proxy: &str) -> Result<String,
         "display_url": protogrid_core::subscription::display_url(url),
     })
     .to_string())
+}
+
+/// ISO country codes for a JSON array of hosts. Android performs the same
+/// GeoIP lookup as the desktop UI, so both platforms draw the same flag.
+fn lookup_countries_json(hosts_json: &str) -> Result<String, String> {
+    let hosts: Vec<String> = serde_json::from_str(hosts_json)
+        .map_err(|error| format!("некорректный список адресов: {error}"))?;
+    let mut unique = std::collections::BTreeSet::new();
+    for host in hosts {
+        let host = host.trim();
+        if !host.is_empty() {
+            unique.insert(host.to_string());
+        }
+    }
+    if unique.is_empty() {
+        return Ok(json!({ "countries": {} }).to_string());
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("tokio: {error}"))?;
+    let countries = runtime.block_on(async move {
+        let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut tasks = tokio::task::JoinSet::new();
+        for host in unique {
+            let limit = limit.clone();
+            tasks.spawn(async move {
+                let _permit = limit.acquire_owned().await.ok()?;
+                protogrid_core::geo::lookup_country(&host)
+                    .await
+                    .map(|code| (host, code))
+            });
+        }
+        let mut countries = std::collections::BTreeMap::new();
+        while let Some(result) = tasks.join_next().await {
+            if let Ok(Some((host, code))) = result {
+                countries.insert(host, code);
+            }
+        }
+        countries
+    });
+    Ok(json!({ "countries": countries }).to_string())
 }
 
 fn new_string(env: &mut JNIEnv<'_>, value: String) -> jstring {
@@ -398,7 +447,7 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_parseLinks<'loc
     new_string(&mut env, result)
 }
 
-/// Kotlin: `CoreBridge.fetchSubscription(url: String, hwid: String, proxy: String): String`
+/// Kotlin: `CoreBridge.fetchSubscription(url: String, hwid: String, proxy: String, hostIp: String): String`
 #[no_mangle]
 pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_fetchSubscription<'local>(
     mut env: JNIEnv<'local>,
@@ -406,6 +455,7 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_fetchSubscripti
     url: JString<'local>,
     hwid: JString<'local>,
     proxy: JString<'local>,
+    host_ip: JString<'local>,
 ) -> jstring {
     let url: String = match env.get_string(&url) {
         Ok(value) => value.into(),
@@ -419,8 +469,12 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_fetchSubscripti
         Ok(value) => value.into(),
         Err(_) => String::new(),
     };
+    let host_ip: String = match env.get_string(&host_ip) {
+        Ok(value) => value.into(),
+        Err(_) => String::new(),
+    };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        fetch_subscription_json(&url, &hwid, &proxy)
+        fetch_subscription_json(&url, &hwid, &proxy, &host_ip)
     }))
     .unwrap_or_else(|_| Err("внутренняя ошибка загрузки подписки".into()));
     new_string(
@@ -523,6 +577,28 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_presetRules<'lo
     )
 }
 
+/// Kotlin: `CoreBridge.lookupCountries(hostsJson: String): String`
+#[no_mangle]
+pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_lookupCountries<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    hosts_json: JString<'local>,
+) -> jstring {
+    let hosts_json: String = match env.get_string(&hosts_json) {
+        Ok(value) => value.into(),
+        Err(error) => return new_string(&mut env, error_json(format!("JNI: {error}"))),
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| lookup_countries_json(&hosts_json)))
+        .unwrap_or_else(|_| Err("внутренняя ошибка GeoIP".into()));
+    new_string(
+        &mut env,
+        match result {
+            Ok(countries) => countries,
+            Err(error) => error_json(error),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +610,13 @@ mod tests {
         assert_eq!(outcome.errors, Vec::<String>::new());
         assert_eq!(outcome.servers.len(), 1);
         serde_json::to_string(&outcome.servers).unwrap()
+    }
+
+    #[test]
+    fn country_lookup_skips_network_for_empty_input() {
+        let parsed: Value = serde_json::from_str(&lookup_countries_json("[]").unwrap()).unwrap();
+        assert_eq!(parsed["countries"], json!({}));
+        assert!(lookup_countries_json("not json").is_err());
     }
 
     #[test]

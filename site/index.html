@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.11.3",
+      "softwareVersion": "0.11.4",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,7 +157,7 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.3</p>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.4</p>
             <h3>Релиз: подписка сначала напрямую, VPN — fallback</h3>
             <p>
               Обновление подписки сначала пробует прямой запрос: он быстрее и
@@ -487,6 +487,40 @@
             <p class="release-line">
               <span data-release-label>Все сборки и исходники — на <a href="https://github.com/GimmickFive/ProtoGrid/releases">GitHub Releases</a></span>
             </p>
+
+            <div class="mirror-box" data-mirror-box hidden>
+              <p class="mirror-title">Зеркала для скачивания</p>
+              <ul class="mirror-list">
+                <li>
+                  <span class="mirror-file">Установщик Windows</span>
+                  <span class="mirror-links">
+                    <a data-mirror="windows" data-mirror-prefix="https://ghfast.top/" href="https://github.com/GimmickFive/ProtoGrid/releases">ghfast.top</a>
+                    <a data-mirror="windows" data-mirror-prefix="https://ghproxy.net/" href="https://github.com/GimmickFive/ProtoGrid/releases">ghproxy.net</a>
+                    <a data-mirror="windows" data-mirror-prefix="https://gh-proxy.com/" href="https://github.com/GimmickFive/ProtoGrid/releases">gh-proxy.com</a>
+                  </span>
+                </li>
+                <li>
+                  <span class="mirror-file">Портативная версия</span>
+                  <span class="mirror-links">
+                    <a data-mirror="windows-portable" data-mirror-prefix="https://ghfast.top/" href="https://github.com/GimmickFive/ProtoGrid/releases">ghfast.top</a>
+                    <a data-mirror="windows-portable" data-mirror-prefix="https://ghproxy.net/" href="https://github.com/GimmickFive/ProtoGrid/releases">ghproxy.net</a>
+                    <a data-mirror="windows-portable" data-mirror-prefix="https://gh-proxy.com/" href="https://github.com/GimmickFive/ProtoGrid/releases">gh-proxy.com</a>
+                  </span>
+                </li>
+                <li>
+                  <span class="mirror-file">Android APK</span>
+                  <span class="mirror-links">
+                    <a data-mirror="android" data-mirror-prefix="https://ghfast.top/" href="https://github.com/GimmickFive/ProtoGrid/releases">ghfast.top</a>
+                    <a data-mirror="android" data-mirror-prefix="https://ghproxy.net/" href="https://github.com/GimmickFive/ProtoGrid/releases">ghproxy.net</a>
+                    <a data-mirror="android" data-mirror-prefix="https://gh-proxy.com/" href="https://github.com/GimmickFive/ProtoGrid/releases">gh-proxy.com</a>
+                  </span>
+                </li>
+              </ul>
+              <p class="mirror-note">
+                Публичные GitHub-прокси: файлы те же, что на GitHub Releases.
+                Если зеркало не отвечает, скачайте напрямую.
+              </p>
+            </div>
             <p class="fine-print">
               Установщик может быть неподписан сертификатом, поэтому Windows SmartScreen
               способен показать предупреждение. Сборки создаются публично в GitHub Actions.
@@ -661,6 +695,32 @@ cargo run -p protogrid-desktop</code></pre>
           if (apk) document.querySelectorAll('[data-download="android"]').forEach(function (el) {
             el.href = apk.browser_download_url;
           });
+
+          var mirrorAssets = {
+            "windows": setup,
+            "windows-portable": portable,
+            "android": apk
+          };
+          var mirrorCount = 0;
+          document.querySelectorAll("[data-mirror]").forEach(function (el) {
+            var asset = mirrorAssets[el.getAttribute("data-mirror")];
+            if (!asset) {
+              el.hidden = true;
+              return;
+            }
+            el.href = el.getAttribute("data-mirror-prefix") + asset.browser_download_url;
+            mirrorCount++;
+          });
+          document.querySelectorAll(".mirror-list li").forEach(function (el) {
+            var links = el.querySelectorAll("[data-mirror]");
+            var visible = false;
+            for (var i = 0; i < links.length; i++) {
+              if (!links[i].hidden) visible = true;
+            }
+            el.hidden = !visible;
+          });
+          var mirrorBox = document.querySelector("[data-mirror-box]");
+          if (mirrorBox) mirrorBox.hidden = mirrorCount === 0;
 
           var latest = published[0];
           var label = "Актуальный релиз: " + latest.tag_name +

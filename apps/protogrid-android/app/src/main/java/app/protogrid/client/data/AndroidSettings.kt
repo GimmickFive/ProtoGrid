@@ -234,6 +234,35 @@ class AndroidSettings(context: Context) {
         }
 
     /**
+     * Subscription host -> IP resolved while the VPN was down.
+     *
+     * When the tunnel is up Android's system resolver uses the VPN's DNS
+     * (172.19.0.2), which an app excluded from the VPN cannot reach. Caching
+     * the provider address at process start lets the direct subscription
+     * request keep working even if the active node is dead.
+     */
+    var subscriptionHostIps: Map<String, String>
+        get() {
+            val raw = prefs.getString(KEY_SUBSCRIPTION_HOST_IPS, null) ?: return emptyMap()
+            val result = mutableMapOf<String, String>()
+            try {
+                val json = JSONObject(raw)
+                for (host in json.keys()) {
+                    val ip = json.optString(host)
+                    if (ip.isNotBlank()) result[host] = ip
+                }
+            } catch (_: Exception) {
+                return emptyMap()
+            }
+            return result
+        }
+        set(value) {
+            val json = JSONObject()
+            value.forEach { (host, ip) -> json.put(host, ip) }
+            prefs.edit().putString(KEY_SUBSCRIPTION_HOST_IPS, json.toString()).apply()
+        }
+
+    /**
      * Last known "Always-on VPN" state.
      *
      * Android 12+ hides the always-on package from normal apps, so the only
@@ -318,6 +347,7 @@ class AndroidSettings(context: Context) {
         const val KEY_NOTIFICATION_SPEED = "notification_speed"
         const val KEY_AUTO_START = "auto_start"
         const val KEY_BATTERY_IGNORED = "battery_optimization_ignored"
+        const val KEY_SUBSCRIPTION_HOST_IPS = "subscription_host_ips"
         const val KEY_ALWAYS_ON_KNOWN = "always_on_known"
         const val KEY_ALWAYS_ON_CHECKED_AT = "always_on_checked_at"
         const val KEY_AUTO_SELECT = "auto_select"

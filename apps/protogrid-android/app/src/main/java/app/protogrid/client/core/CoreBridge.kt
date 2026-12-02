@@ -47,10 +47,26 @@ object CoreBridge {
      * `proxy` is an empty string or an HTTP proxy such as
      * `http://127.0.0.1:2081`; the app passes the core's local mixed inbound
      * while the tunnel is up so the request does not leave through the carrier
-     * directly.
+     * directly. `hostIp` pins the subscription host to a cached address,
+     * bypassing the VPN's DNS for the direct attempt.
      */
     @JvmStatic
-    external fun fetchSubscription(url: String, hwid: String, proxy: String): String
+    external fun fetchSubscription(
+        url: String,
+        hwid: String,
+        proxy: String,
+        hostIp: String,
+    ): String
+
+    /**
+     * Resolves ISO country codes for a JSON array of server addresses, using
+     * the same GeoIP providers as the desktop client.
+     *
+     * Returns `{ "countries": { "host": "DE" } }` or `{ "error": "..." }`.
+     * Blocks while the lookups run, so call it from a background dispatcher.
+     */
+    @JvmStatic
+    external fun lookupCountries(hostsJson: String): String
 
     /**
      * Returns the effective rules of the selected preset as a JSON array.

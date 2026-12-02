@@ -137,7 +137,8 @@ TAG="vX.Y.Z[-beta.N]"
 VERSION="${TAG#v}"
 CHANNEL="$(python3 scripts/release-version.py show | sed -n 's/^channel: //p')"
 NOTES="$(mktemp)"
-python3 scripts/release-version.py notes "$VERSION" > "$NOTES"
+# Для android-v* релиза без десктопа добавьте --android-only.
+python3 scripts/release-version.py notes "$VERSION" --mirrors > "$NOTES"
 
 python3 scripts/release-version.py check --tag "$TAG"
 
@@ -163,6 +164,22 @@ gh release create "$TAG" "$ZIP" "$SETUP" \
 `--prerelease` обязателен для alpha, beta и rc: иначе GitHub отдаст их как
 latest, а встроенное обновление покажет обычный стабильный апдейт. Стабильный
 релиз публикуется без `--prerelease` с `--latest`.
+
+### Зеркала
+
+`notes --mirrors` добавляет в конец тела релиза таблицу публичных
+GitHub-прокси (`ghfast.top`, `ghproxy.net`, `gh-proxy.com`) для каждого
+ассета. Список задан в `scripts/release-version.py` (`MIRRORS`), те же адреса
+подставляются на сайте в блоке «Зеркала для скачивания» из данных GitHub API.
+Проверить таблицу без публикации:
+
+```bash
+python3 scripts/release-version.py mirrors "$VERSION"
+```
+
+Для релиза `android-vX.Y.Z`, где десктопных файлов нет, используйте
+`notes "$VERSION" --mirrors --android-only`. Зеркала — сторонние сервисы:
+если прокси не отвечает, ссылка на GitHub в том же релизе остаётся основной.
 
 Если Android-workflow успел создать релиз раньше, сработает вторая команда:
 она заменит вложения, но не notes. В этом случае notes правятся вручную в

@@ -45,6 +45,30 @@ pub fn split_list(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Removes flag emoji (regional-indicator pairs) and the emoji variation
+/// selector from provider-supplied text. Subscriptions often prefix server
+/// names with a flag, but native clients draw their own flag from the country
+/// code and the bundled fonts have no glyphs for those code points, so they
+/// would otherwise render as `?`.
+pub fn strip_flag_emoji(text: &str) -> String {
+    text.chars()
+        .filter(|c| !('\u{1F1E6}'..='\u{1F1FF}').contains(c) && *c != '\u{FE0F}')
+        .collect()
+}
+
+/// Visible label built from provider text: flag emoji removed, whitespace
+/// collapsed and leftover separators trimmed.
+pub fn clean_label(text: &str) -> String {
+    let collapsed = strip_flag_emoji(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    collapsed
+        .trim_matches(|c: char| matches!(c, '·' | '|' | '/' | '-'))
+        .trim()
+        .to_string()
+}
+
 /// Parse `host:port`, including bracketed IPv6 addresses.
 pub fn split_host_port(input: &str) -> Option<(String, u16)> {
     let input = input.trim().trim_end_matches('/');
@@ -128,5 +152,14 @@ mod tests {
         assert!(version_at_least("1.14.4", "1.12.0"));
         assert!(version_at_least("sing-box version 1.12.0", "1.12.0"));
         assert!(!version_at_least("1.11.9", "1.12.0"));
+    }
+
+    #[test]
+    fn flags_are_kept_out_of_visible_labels() {
+        assert_eq!(strip_flag_emoji("🇷🇺 RU → 🇩🇪"), " RU → ");
+        assert_eq!(clean_label("🇷🇺 RU → DE · vless"), "RU → DE · vless");
+        assert_eq!(clean_label("🇩🇪 Frankfurt"), "Frankfurt");
+        assert_eq!(clean_label("🇷🇺"), "");
+        assert_eq!(clean_label("  ·  vless  ·  "), "vless");
     }
 }

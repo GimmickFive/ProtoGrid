@@ -63,6 +63,26 @@ CHANGELOG_LINK_RE = re.compile(
     r"(?m)^\[(?P<version>[^\]]+)\]: https://github\.com/GimmickFive/ProtoGrid/"
 )
 
+GITHUB_RELEASE_BASE = "https://github.com/GimmickFive/ProtoGrid/releases/download"
+
+# Публичные GitHub-прокси нужны, когда github.com из России медленный или
+# недоступен. Порядок задаёт порядок ссылок в notes и на сайте — держать
+# синхронно с site/index.html.
+MIRRORS = (
+    ("ghfast.top", "https://ghfast.top/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+)
+
+DESKTOP_ASSETS = (
+    ("Установщик Windows", "ProtoGrid-{version}-windows-x64-setup.exe"),
+    ("Портативная версия Windows", "ProtoGrid-{version}-windows-x64-portable.zip"),
+)
+ANDROID_ASSETS = (
+    ("Android APK", "ProtoGrid-{version}-arm64-v8a.apk"),
+    ("Android Lite APK", "ProtoGrid-{version}-lite-arm64-v8a.apk"),
+)
+
 
 @dataclass(frozen=True)
 class Version:
@@ -365,6 +385,39 @@ def changelog_notes(version: Version) -> str:
     print(body)
 
 
+def mirror_notes(version: Version, *, android_only: bool = False) -> str:
+    """Markdown block with public GitHub-proxy links for the release assets.
+
+    The files are attached after the release is created (Windows by hand, APKs
+    by the Android workflow), so the names come from the release convention
+    rather than from the GitHub API. Android-only releases skip desktop files.
+    """
+    assets = ANDROID_ASSETS if android_only else DESKTOP_ASSETS + ANDROID_ASSETS
+    lines = [
+        "### Зеркала",
+        "",
+        "GitHub может быть медленным или недоступен из России. Те же файлы "
+        "через публичные GitHub-прокси:",
+        "",
+        "| Файл | " + " | ".join(name for name, _ in MIRRORS) + " |",
+        "| --- | " + " | ".join("---" for _ in MIRRORS) + " |",
+    ]
+    for label, pattern in assets:
+        name = pattern.format(version=version)
+        direct = f"{GITHUB_RELEASE_BASE}/{version.tag}/{name}"
+        cells = [
+            f"[{mirror_name}]({prefix}{direct})"
+            for mirror_name, prefix in MIRRORS
+        ]
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    lines += [
+        "",
+        "Зеркала — сторонние сервисы: если ссылка не открывается, скачайте "
+        "файл со страницы релиза на GitHub.",
+    ]
+    return "\n".join(lines)
+
+
 def next_version(part: str) -> Version:
     version = workspace_version()
     major, minor, patch = version.core
@@ -414,6 +467,26 @@ def main() -> None:
 
     notes = sub.add_parser("notes", help="print the CHANGELOG section for a version")
     notes.add_argument("version")
+    notes.add_argument(
+        "--mirrors",
+        action="store_true",
+        help="append public GitHub-proxy download links for the release assets",
+    )
+    notes.add_argument(
+        "--android-only",
+        action="store_true",
+        help="with --mirrors: list only APKs (android-v* releases)",
+    )
+
+    mirrors = sub.add_parser(
+        "mirrors", help="print public GitHub-proxy links for the release assets"
+    )
+    mirrors.add_argument("version")
+    mirrors.add_argument(
+        "--android-only",
+        action="store_true",
+        help="list only APKs (android-v* releases)",
+    )
 
     args = parser.parse_args()
 
@@ -435,7 +508,14 @@ def main() -> None:
     elif args.command == "check":
         check(args.tag)
     elif args.command == "notes":
-        changelog_notes(parse_version(args.version, strict=False))
+        version = parse_version(args.version, strict=False)
+        changelog_notes(version)
+        if args.mirrors:
+            print()
+            print(mirror_notes(version, android_only=args.android_only))
+    elif args.command == "mirrors":
+        version = parse_version(args.version, strict=False)
+        print(mirror_notes(version, android_only=args.android_only))
 
 
 if __name__ == "__main__":

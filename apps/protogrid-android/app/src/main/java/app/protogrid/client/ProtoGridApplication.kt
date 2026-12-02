@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import app.protogrid.client.data.AndroidSettings
 import app.protogrid.client.data.BackgroundAccess
+import app.protogrid.client.data.ProfileStore
 import app.protogrid.client.data.SubscriptionScheduler
 import app.protogrid.client.data.SubscriptionWorker
 import app.protogrid.client.vpn.TrafficMonitor
@@ -13,6 +14,9 @@ import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.SetupOptions
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.URI
 
 class ProtoGridApplication : Application() {
     override fun onCreate() {
@@ -28,6 +32,32 @@ class ProtoGridApplication : Application() {
             AndroidSettings(this).batteryOptimizationIgnoredLastKnown =
                 BackgroundAccess.batteryOptimizationIgnored(this)
         }.onFailure { Log.w(TAG, "battery status check failed", it) }
+        // Resolve subscription hosts before the VPN is up: while the tunnel is
+        // active Android resolves through the VPN DNS, which the app (excluded
+        // from its own VPN) cannot use. The cached IPv4 keeps the direct
+        // subscription attempt working even if the active node is dead.
+        Thread {
+            runCatching {
+                val store = ProfileStore(this)
+                val settings = AndroidSettings(this)
+                val ips = buildMap {
+                    for (subscription in store.subscriptions()) {
+                        val host = runCatching { URI(subscription.url).host }
+                            .getOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: continue
+                        val address = runCatching {
+                            InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }
+                                ?: InetAddress.getByName(host)
+                        }.getOrNull() ?: continue
+                        put(host, address.hostAddress ?: continue)
+                    }
+                }
+                if (ips.isNotEmpty()) {
+                    settings.subscriptionHostIps = ips
+                }
+            }.onFailure { Log.w(TAG, "subscription host resolve failed", it) }
+        }.start()
         setupLibbox()
         SubscriptionWorker.ensureChannel(this)
         // WorkManager persists periodic work across reboots, but re-syncing on
