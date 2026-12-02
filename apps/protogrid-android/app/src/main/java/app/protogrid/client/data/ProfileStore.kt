@@ -390,10 +390,9 @@ class ProfileStore(context: Context) {
 
     /**
      * Android excludes ProtoGrid from its own VPN, so a direct subscription
-     * request goes through the carrier. On mobile networks the provider is
-     * often blocked; when the tunnel is up, fetch through the core's local
-     * mixed inbound instead. Fall back to direct if the proxy is unavailable
-     * (e.g. the tunnel is still starting).
+     * request goes through the carrier. Try that direct path first — it is
+     * faster and works on most networks. Only if it fails, retry through the
+     * core's local mixed inbound while the tunnel is up.
      */
     private fun subscriptionProxy(): String {
         val status = VpnState.status.value
@@ -406,7 +405,9 @@ class ProfileStore(context: Context) {
 
     private fun fetchSubscriptionRaw(url: String): JSONObject? {
         val proxy = subscriptionProxy()
-        val attempts = if (proxy.isNotEmpty()) listOf(proxy, "") else listOf("")
+        // Прямой запрос первым: VPN — только запасной путь, если оператор
+        // блокирует домен подписки.
+        val attempts = if (proxy.isNotEmpty()) listOf("", proxy) else listOf("")
         var lastError: String? = null
         for (candidate in attempts) {
             val raw = runCatching { CoreBridge.fetchSubscription(url, hwid(), candidate) }

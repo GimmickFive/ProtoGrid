@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.11.2",
+      "softwareVersion": "0.11.3",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,17 +157,17 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.2</p>
-            <h3>Релиз: Always-on VPN стал необязательным</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.3</p>
+            <h3>Релиз: подписка сначала напрямую, VPN — fallback</h3>
             <p>
-              В Android-клиенте основной механизм запуска после перезагрузки —
-              «Запуск после перезагрузки», как в Happ и v2rayNG. Системный
-              Always-on VPN больше не показывается красной плашкой и описан как
-              необязательный дополнительный уровень; кнопка ведёт в настройки
-              Android. Старт до разблокировки по-прежнему возможен только через
-              системный Always-on — это ограничение Android. Остальное из 0.11.1
-              — подписка через туннель на мобильном, Hysteria2 в Lite и фикс
-              батареи — на месте.
+              Обновление подписки сначала пробует прямой запрос: он быстрее и
+              работает на большинстве сетей. Если оператор блокирует домен
+              подписки, при активном VPN запрос повторяется через локальный
+              прокси ядра. Остальное из 0.11.2 — Always-on VPN стал
+              необязательным, а основной запуск после перезагрузки —
+              «Запуск после перезагрузки», как в Happ и v2rayNG — на месте.
+              Старт до разблокировки по-прежнему возможен только через
+              системный Always-on: это ограничение Android.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
