@@ -15,6 +15,7 @@ use protogrid_core::model::{
     RoutingRule, RuleAction, RuleKind, Server, Settings, Subscription, Transport,
     DEFAULT_PROFILE_NAME,
 };
+use protogrid_core::util::clean_label;
 use protogrid_core::{geo, ping, ruleset, singbox, subscription, sysproxy, xray};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::TcpStream;
@@ -2117,9 +2118,15 @@ impl Engine {
         self.set_busy("sub-add", true);
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
-        let hwid = self.lock().config.device_id.clone();
+        let (hwid, proxy) = {
+            let guard = self.lock();
+            (
+                guard.config.device_id.clone(),
+                ruleset_proxy_url(&guard.config.settings),
+            )
+        };
         self.spawn(async move {
-            match subscription::fetch_subscription_with_hwid(&url, Some(&hwid), None).await {
+            match fetch_subscription_with_fallback(&url, &hwid, proxy).await {
                 Ok(fetched) => {
                     let id = uuid::Uuid::new_v4().to_string();
                     let count = fetched.servers.len();
@@ -3423,8 +3430,14 @@ async fn refresh_stale_subscriptions(inner: &Arc<Mutex<Inner>>, ctx: &egui::Cont
                 .iter()
                 .filter(|sub| sub.auto_update)
                 .filter(|sub| {
+                    // The provider can ask for its own refresh interval
+                    // (`profile-update-interval`, hours). Fall back to 12 h.
+                    let hours = match sub.metadata.update_interval_hours {
+                        0 => 12,
+                        hours => hours.clamp(1, 24 * 7),
+                    };
                     sub.last_updated
-                        .map(|time| now_secs() - time > 12 * 3600)
+                        .map(|time| now_secs() - time > (hours * 3600) as i64)
                         .unwrap_or(false)
                 })
                 .map(|sub| sub.id.clone())
@@ -3443,7 +3456,7 @@ async fn refresh_subscription_inner(
     ctx: &egui::Context,
     id: &str,
 ) -> Result<(), String> {
-    let (url, name, hwid) = {
+    let (url, name, hwid, proxy) = {
         let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         let sub = guard
             .config
@@ -3455,9 +3468,10 @@ async fn refresh_subscription_inner(
             sub.url.clone(),
             sub.name.clone(),
             guard.config.device_id.clone(),
+            ruleset_proxy_url(&guard.config.settings),
         )
     };
-    let fetched = match subscription::fetch_subscription_with_hwid(&url, Some(&hwid), None).await {
+    let fetched = match fetch_subscription_with_fallback(&url, &hwid, proxy).await {
         Ok(fetched) => fetched,
         Err(error) => {
             {
@@ -4190,6 +4204,27 @@ fn ruleset_proxy_url(settings: &Settings) -> Option<String> {
     (settings.mixed_port > 0).then(|| format!("http://127.0.0.1:{}", settings.mixed_port))
 }
 
+/// Сначала пробуем скачать подписку напрямую (быстрее и не зависит от ядра),
+/// и только если прямой запрос не прошёл — повторяем через локальный mixed-вход
+/// запущенного ядра, то есть через туннель.
+async fn fetch_subscription_with_fallback(
+    url: &str,
+    hwid: &str,
+    proxy: Option<String>,
+) -> Result<subscription::FetchedSubscription, String> {
+    match subscription::fetch_subscription_with_hwid(url, Some(hwid), None, None).await {
+        Ok(fetched) => Ok(fetched),
+        Err(direct) => match proxy {
+            Some(proxy) => {
+                subscription::fetch_subscription_with_hwid(url, Some(hwid), Some(&proxy), None)
+                    .await
+                    .map_err(|_| direct)
+            }
+            None => Err(direct),
+        },
+    }
+}
+
 fn spawn_traffic_monitor(inner: Arc<Mutex<Inner>>, ctx: egui::Context, run_id: u64) {
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
@@ -4560,7 +4595,7 @@ fn health_warning(verdict: HealthVerdict, endpoint: &str, error: &str) -> String
 fn endpoint_label(server: &Server) -> String {
     format!(
         "{} ({}:{})",
-        server.display_name(),
+        clean_label(&server.display_name()),
         server.address,
         server.port
     )

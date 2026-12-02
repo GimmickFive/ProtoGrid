@@ -12,6 +12,7 @@ use protogrid_core::model::{
     RoutingPreset, RoutingRule, RuleAction, RuleKind, Security, Server, Settings, Subscription,
     Transport,
 };
+use protogrid_core::util::clean_label;
 
 use crate::engine::{
     now_ms, strip_conn_prefix, ConnStatus, Engine, LogChannel, LogEntry, Snapshot, ToastEvent,
@@ -1342,9 +1343,8 @@ fn leading_country_code(name: &str) -> Option<String> {
 }
 
 /// Reads the exit country from names that spell the route out, for example
-/// `RU→DE` or `🇷🇺 → 🇩🇪`. The entry endpoint often lives in a different
-/// country from the exit node, so the arrow suffix wins over geolocation of
-/// the address.
+/// `RU→DE` or `🇷🇺 → 🇩🇪`. Last fallback: only used when neither GeoIP nor
+/// the flag emoji / city / prefix in the name produced a code.
 fn exit_country_from_name(name: &str) -> Option<String> {
     const ARROWS: &[&str] = &["→", "⟶", "➜", "⇒", "»", "->", "=>"];
     let (index, width) = ARROWS
@@ -1359,21 +1359,35 @@ fn exit_country_from_name(name: &str) -> Option<String> {
 }
 
 fn server_country(server: &Server) -> Option<String> {
-    if let Some(code) = exit_country_from_name(&server.name) {
-        return Some(code);
-    }
+    // The address is what other clients use: the flag comes from the GeoIP
+    // lookup performed on add/refresh and stored in `country`. Provider names
+    // are free-form text and may be stale, renamed or simply wrong, so they are
+    // only a fallback while the lookup has not produced a code yet.
     let stored = server.country.trim();
     if stored.len() == 2 && stored.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return Some(stored.to_ascii_uppercase());
     }
-    country_code(&server.name)
+    // Name hints run before the route suffix: a flag emoji or a city says more
+    // about the node the provider put in the name than "RU → DE" says about
+    // the endpoint we are actually going to connect to.
+    country_code(&server.name).or_else(|| exit_country_from_name(&server.name))
+}
+
+/// Server name for the UI: never includes the provider's flag emoji.
+fn plain_name(server: &Server) -> String {
+    let name = clean_label(&server.display_name());
+    if name.is_empty() {
+        server.target()
+    } else {
+        name
+    }
 }
 
 fn server_badge(server: &Server) -> String {
     if let Some(code) = server_country(server) {
         return code;
     }
-    if let Some(word) = server.name.split_whitespace().next() {
+    if let Some(word) = plain_name(server).split_whitespace().next() {
         let letters: String = word.chars().filter(|c| c.is_alphabetic()).take(2).collect();
         if !letters.is_empty() {
             return letters.to_uppercase();
@@ -1439,7 +1453,7 @@ fn server_group(snapshot: &Snapshot, server: &Server) -> String {
         .subscription_id
         .as_deref()
         .and_then(|id| snapshot.subscription(id))
-        .map(|sub| sub.name.clone())
+        .map(|sub| clean_label(&sub.name))
         .unwrap_or_else(|| "Вручную".into())
 }
 
@@ -1823,7 +1837,7 @@ fn sidebar(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, colla
                         .or_else(|| snapshot.delay(&server.id))
                         .map(|value| format!(" · {value} мс"))
                         .unwrap_or_default();
-                    format!("{}{ping}", server.display_name())
+                    format!("{}{ping}", plain_name(server))
                 })
                 .unwrap_or_else(|| "Сервер не выбран".into());
             ui.painter().text(
@@ -1907,7 +1921,7 @@ fn status_pill(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) -> egui::Response 
 fn server_pill(ui: &mut Ui, p: &Palette, snapshot: &Snapshot) -> egui::Response {
     let connected = snapshot.connected_server();
     let name = connected
-        .map(|server| truncate(&server.display_name(), 18))
+        .map(|server| truncate(&plain_name(server), 18))
         .unwrap_or_else(|| "Выберите сервер".into());
     let badge = connected.map(server_badge).unwrap_or_else(|| "—".into());
     let font = medium_font(12.5);
@@ -2232,7 +2246,7 @@ fn overview_page(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot,
             &rtt.map(|ms| ms.to_string()).unwrap_or_else(|| "—".into()),
             "мс",
             active
-                .map(|server| truncate(&server.display_name(), 18))
+                .map(|server| truncate(&plain_name(server), 18))
                 .unwrap_or_else(|| "нет сервера".into()),
             delay
                 .map(|ms| format!("TTFB {ms} мс"))
@@ -2669,7 +2683,7 @@ fn info_card(ui: &mut Ui, p: &Palette, snapshot: &Snapshot, engine: &Engine) {
                 .unwrap_or_else(|| "—".into());
             let server = snapshot.active_server();
             let name = server
-                .map(|server| server.display_name().to_string())
+                .map(|server| plain_name(server))
                 .unwrap_or_else(|| "Сервер не выбран".into());
             let meta = server
                 .map(|server| {
@@ -2992,9 +3006,7 @@ fn servers_page(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, 
                 .collect();
             match view.sort {
                 SortMode::Server => {}
-                SortMode::Name => {
-                    visible.sort_by_key(|server| server.display_name().to_lowercase())
-                }
+                SortMode::Name => visible.sort_by_key(|server| plain_name(server).to_lowercase()),
                 SortMode::Latency => visible.sort_by_key(|server| {
                     snapshot
                         .rtt(&server.id)
@@ -3433,7 +3445,7 @@ fn server_row(
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.add(
-                        egui::Label::new(theme::semibold(server.display_name(), 13.0))
+                        egui::Label::new(theme::semibold(plain_name(server), 13.0))
                             .truncate()
                             .selectable(false),
                     );
@@ -3575,7 +3587,7 @@ fn server_row(
             if small_ghost(ui, p, egui_phosphor::regular::TRASH, "Удалить").clicked() {
                 view.confirm = Some(Confirm {
                     title: "Удалить сервер?".into(),
-                    message: format!("«{}» будет удалён из списка.", server.display_name()),
+                    message: format!("«{}» будет удалён из списка.", plain_name(server)),
                     label: "Удалить".into(),
                     danger: true,
                     action: ConfirmAction::DeleteServer(server.id.clone()),
@@ -3707,13 +3719,21 @@ fn subscription_card(
         .count();
     let info = sub.userinfo.as_ref();
     let used = info.map(|info| info.used()).unwrap_or(0);
+    let upload = info.map(|info| info.upload).unwrap_or(0);
+    let download = info.map(|info| info.download).unwrap_or(0);
     let total = info.map(|info| info.total).unwrap_or(0);
+    let remaining = total.saturating_sub(used);
     let percent = if total > 0 {
         (used.saturating_mul(100) / total).min(100)
     } else {
         0
     };
     let now = now_ms() / 1000;
+    let expires_in = info
+        .filter(|info| info.expire > 0)
+        .map(|info| info.expire - now)
+        .unwrap_or(0);
+    let days_left = expires_in.div_euclid(86400);
     let expired = info
         .map(|info| info.expire > 0 && info.expire < now)
         .unwrap_or(false);
@@ -3768,7 +3788,7 @@ fn subscription_card(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.add(
-                        egui::Label::new(theme::semibold(&sub.name, 13.5))
+                        egui::Label::new(theme::semibold(clean_label(&sub.name), 13.5))
                             .truncate()
                             .selectable(false),
                     );
@@ -3829,12 +3849,41 @@ fn subscription_card(
             let boxes = [
                 ("Серверы", servers.to_string()),
                 ("Трафик", traffic),
+                (
+                    "Остаток",
+                    if total > 0 {
+                        bytes_compact(remaining)
+                    } else {
+                        "—".into()
+                    },
+                ),
+                (
+                    "Отдано",
+                    if upload > 0 {
+                        bytes_compact(upload)
+                    } else {
+                        "—".into()
+                    },
+                ),
+                (
+                    "Получено",
+                    if download > 0 {
+                        bytes_compact(download)
+                    } else {
+                        "—".into()
+                    },
+                ),
                 ("До", expires),
             ];
-            card_grid(ui, 3, 7.0, |ui, index| {
-                let (label, value) = &boxes[index];
-                mini_box(ui, p, label, value);
-            });
+            for row in 0..2 {
+                if row > 0 {
+                    ui.add_space(7.0);
+                }
+                card_grid(ui, 3, 7.0, |ui, index| {
+                    let (label, value) = &boxes[row * 3 + index];
+                    mini_box(ui, p, label, value);
+                });
+            }
             ui.add_space(13.0);
 
             let percent_text = if total > 0 {
@@ -3861,7 +3910,17 @@ fn subscription_card(
                                 p.red,
                             )
                         } else if total > 0 {
-                            (format!("Лимит {}", bytes_compact(total)), p.faint)
+                            let mut text = format!(
+                                "Лимит {} · осталось {}",
+                                bytes_compact(total),
+                                bytes_compact(remaining)
+                            );
+                            if expires_in > 0 {
+                                text.push_str(&format!(" · {} дн.", days_left.max(0)));
+                            }
+                            (text, p.faint)
+                        } else if expires_in > 0 {
+                            (format!("Осталось {} дн.", days_left.max(0)), p.faint)
                         } else {
                             ("Провайдер не передаёт статистику".into(), p.faint)
                         };
@@ -3905,7 +3964,24 @@ fn subscription_card(
                     p.accent
                 },
             );
-            ui.add_space(13.0);
+            ui.add_space(6.0);
+            let interval = match sub.metadata.update_interval_hours {
+                0 => 12,
+                hours => hours,
+            };
+            let mut updated = sub
+                .last_updated
+                .map(|time| format!("Обновлено {}", date(time)))
+                .unwrap_or_else(|| "Ещё не обновлялась".into());
+            if sub.auto_update && snapshot.config.settings.auto_update_subscriptions {
+                updated.push_str(&format!(" · каждые {interval} ч"));
+            }
+            ui.add(
+                egui::Label::new(RichText::new(updated).size(10.0).color(p.faint))
+                    .truncate()
+                    .selectable(false),
+            );
+            ui.add_space(10.0);
             let (line, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
             ui.painter().rect_filled(line, 0, p.line);
@@ -10746,7 +10822,11 @@ pub fn show(ui: &mut Ui, view: &mut View, snapshot: &Snapshot, engine: &Engine) 
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_country_from_name, validate_core_path, validate_dns, validate_test_url};
+    use super::{
+        exit_country_from_name, plain_name, server_country, validate_core_path, validate_dns,
+        validate_test_url, Protocol, Server,
+    };
+    use protogrid_core::util::clean_label;
 
     #[test]
     fn dns_accepts_urls_and_bare_addresses() {
@@ -10791,5 +10871,28 @@ mod tests {
             Some("US")
         );
         assert_eq!(exit_country_from_name("Frankfurt"), None);
+    }
+
+    #[test]
+    fn flag_emoji_is_stripped_from_names() {
+        let mut server = Server::new(Protocol::Vless);
+        server.name = "🇷🇺 RU → DE · vless".into();
+        assert_eq!(plain_name(&server), "RU → DE · vless");
+        assert_eq!(clean_label("🇩🇪 Frankfurt"), "Frankfurt");
+        assert_eq!(clean_label("🇷🇺"), "");
+    }
+
+    #[test]
+    fn flag_prefers_geolocation_then_name_hints_then_route() {
+        let mut server = Server::new(Protocol::Vless);
+        server.name = "🇷🇺 RU → DE · vless".into();
+        server.country = "NL".into();
+        assert_eq!(server_country(&server).as_deref(), Some("NL"));
+        // Without GeoIP the flag emoji / prefix in the name wins over the route.
+        server.country.clear();
+        assert_eq!(server_country(&server).as_deref(), Some("RU"));
+        // The route suffix is the last fallback.
+        server.name = "Node → DE".into();
+        assert_eq!(server_country(&server).as_deref(), Some("DE"));
     }
 }

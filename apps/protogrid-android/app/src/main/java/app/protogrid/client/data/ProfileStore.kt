@@ -15,6 +15,8 @@ data class ProfileSummary(
     val protocol: String,
     val address: String,
     val port: Int,
+    /** ISO 3166-1 alpha-2 code from GeoIP, empty when not resolved yet. */
+    val country: String = "",
 ) {
     val endpoint: String
         get() = if (address.contains(':')) "[$address]:$port" else "$address:$port"
@@ -54,6 +56,7 @@ data class SubscriptionInfo(
 }
 
 class ProfileStore(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val secure = SecureStore(context)
 
@@ -77,6 +80,7 @@ class ProfileStore(context: Context) {
                         protocol = item.optString("protocol"),
                         address = item.optString("address"),
                         port = item.optInt("port"),
+                        country = item.optString("country").trim().uppercase(),
                     ),
                 )
             }
@@ -205,6 +209,46 @@ class ProfileStore(context: Context) {
         }
     }.getOrDefault(emptyList())
 
+    /**
+     * Fills `country` for servers that never had a GeoIP lookup. Uses the same
+     * Rust resolver and providers as the desktop client, stores the codes back
+     * into the server list, and returns true when anything changed.
+     *
+     * Blocks on network, so call it from a background dispatcher.
+     */
+    fun resolveCountries(): Boolean = synchronized(SUBSCRIPTION_LOCK) {
+        val servers = storedServers()
+        val hosts = linkedSetOf<String>()
+        for (index in 0 until servers.length()) {
+            val item = servers.optJSONObject(index) ?: continue
+            if (item.optString("country").trim().length == 2) continue
+            val address = item.optString("address").trim()
+            if (address.isNotEmpty()) hosts += address
+        }
+        if (hosts.isEmpty()) return false
+        // An older bundled .so may not export lookupCountries yet: keep the list
+        // working without flags instead of failing the whole screen.
+        val raw = runCatching {
+            CoreBridge.lookupCountries(JSONArray(hosts.toList()).toString())
+        }.getOrElse { return false }
+        val countries = runCatching {
+            JSONObject(raw).optJSONObject("countries")
+        }.getOrNull() ?: return false
+        if (countries.length() == 0) return false
+        var changed = false
+        for (index in 0 until servers.length()) {
+            val item = servers.optJSONObject(index) ?: continue
+            val address = item.optString("address").trim()
+            val code = countries.optString(address).trim().uppercase()
+            if (code.length == 2 && item.optString("country") != code) {
+                item.put("country", code)
+                changed = true
+            }
+        }
+        if (changed) secure.write(KEY_SERVERS, servers.toString())
+        changed
+    }
+
     /** Creates a subscription and adds its servers in one pass. */
     fun addSubscription(rawUrl: String, name: String): ImportResult =
         synchronized(SUBSCRIPTION_LOCK) { addSubscriptionLocked(rawUrl, name) }
@@ -223,6 +267,13 @@ class ProfileStore(context: Context) {
         val added = insertSubscriptionServers(fetched.servers, id, previous = null)
         val display = fetched.displayUrl.ifBlank { displayUrl(url) }
         val providerTitle = fetched.metadata?.optString("title")?.trim().orEmpty()
+        // Panels that send `profile-update-interval` get their requested
+        // refresh cadence; the user can still override it in the card settings.
+        val providerInterval = fetched.metadata
+            ?.optLong("update_interval_hours", 0L)
+            ?.takeIf { it > 0L }
+            ?.coerceIn(MIN_UPDATE_INTERVAL_HOURS, MAX_UPDATE_INTERVAL_HOURS)
+            ?: DEFAULT_UPDATE_INTERVAL_HOURS
         val subscriptions = storedSubscriptions()
         subscriptions.put(
             JSONObject().apply {
@@ -231,7 +282,7 @@ class ProfileStore(context: Context) {
                 put("url", url)
                 put("display_url", display)
                 put("auto_update", true)
-                put("update_interval_hours", DEFAULT_UPDATE_INTERVAL_HOURS)
+                put("update_interval_hours", providerInterval)
                 put("notify_updates", true)
                 put("update_on_open", true)
                 put("connect_on_open", false)
@@ -403,6 +454,11 @@ class ProfileStore(context: Context) {
         }
     }
 
+    private fun cachedHostIp(url: String): String {
+        val host = runCatching { java.net.URI(url).host }.getOrNull() ?: return ""
+        return AndroidSettings(appContext).subscriptionHostIps[host].orEmpty()
+    }
+
     private fun fetchSubscriptionRaw(url: String): JSONObject? {
         val proxy = subscriptionProxy()
         // Прямой запрос первым: VPN — только запасной путь, если оператор
@@ -410,19 +466,39 @@ class ProfileStore(context: Context) {
         val attempts = if (proxy.isNotEmpty()) listOf("", proxy) else listOf("")
         var lastError: String? = null
         for (candidate in attempts) {
-            val raw = runCatching { CoreBridge.fetchSubscription(url, hwid(), candidate) }
+            // Для прямого запроса подставляем IP, разрешённый до поднятия VPN:
+            // системный DNS внутри VPN указывает на 172.19.0.2 и приложению
+            // с исключением из VPN недоступен.
+            val hostIp = if (candidate.isEmpty()) cachedHostIp(url) else ""
+            val raw = runCatching { CoreBridge.fetchSubscription(url, hwid(), candidate, hostIp) }
                 .getOrElse {
                     lastError = it.message ?: "не удалось загрузить подписку"
+                    android.util.Log.d(
+                        "ProtoGridSub",
+                        "attempt proxy=[$candidate] hostIp=[$hostIp] error=[$lastError]",
+                    )
                     continue
                 }
             val parsed = runCatching { JSONObject(raw) }.getOrElse {
                 lastError = it.message ?: "некорректный ответ подписки"
+                android.util.Log.d(
+                    "ProtoGridSub",
+                    "attempt proxy=[$candidate] parse error=[$lastError]",
+                )
                 continue
             }
             parsed.optString("error").takeIf { it.isNotBlank() }?.let {
                 lastError = it
+                android.util.Log.d(
+                    "ProtoGridSub",
+                    "attempt proxy=[$candidate] hostIp=[$hostIp] error=[$lastError]",
+                )
                 continue
             }
+            android.util.Log.d(
+                "ProtoGridSub",
+                "attempt proxy=[$candidate] hostIp=[$hostIp] ok",
+            )
             return parsed
         }
         lastFetchError = lastError
@@ -484,9 +560,16 @@ class ProfileStore(context: Context) {
         val existing = storedServers()
         val kept = JSONArray()
         val indexByKey = mutableMapOf<String, Int>()
+        // Keep resolved flags across a refresh: providers send names and
+        // addresses, not countries, so a re-import would otherwise drop them.
+        val oldCountries = mutableMapOf<String, String>()
         for (index in 0 until existing.length()) {
             val item = existing.optJSONObject(index) ?: continue
-            if (subscriptionIdOf(item) == subscriptionId) continue
+            if (subscriptionIdOf(item) == subscriptionId) {
+                val code = item.optString("country").trim()
+                if (code.length == 2) oldCountries[keyOf(item)] = code
+                continue
+            }
             indexByKey[keyOf(item)] = kept.length()
             kept.put(item)
         }
@@ -497,6 +580,9 @@ class ProfileStore(context: Context) {
             val item = incoming.optJSONObject(index)?.let { JSONObject(it.toString()) } ?: continue
             item.put("subscription_id", subscriptionId)
             val key = keyOf(item)
+            if (item.optString("country").trim().isEmpty()) {
+                oldCountries[key]?.let { item.put("country", it) }
+            }
             val oldId = reused.remove(key)
             if (oldId != null) {
                 item.put("id", oldId)

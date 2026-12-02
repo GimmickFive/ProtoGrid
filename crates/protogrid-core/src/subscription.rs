@@ -44,6 +44,9 @@ pub struct SubscriptionMeta {
     pub support_url: String,
     /// Provider account/subscription page from `profile-web-page-url`.
     pub web_page_url: String,
+    /// Refresh interval in hours requested by `profile-update-interval`.
+    /// Zero means "not reported"; the client then uses its own default.
+    pub update_interval_hours: u64,
 }
 
 impl SubscriptionMeta {
@@ -53,6 +56,7 @@ impl SubscriptionMeta {
             && self.announce.is_empty()
             && self.support_url.is_empty()
             && self.web_page_url.is_empty()
+            && self.update_interval_hours == 0
     }
 }
 
@@ -129,6 +133,18 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
     Some(decode_header_text(value))
 }
 
+/// `profile-update-interval` is a number of hours. Providers occasionally send
+/// a fractional value or a trailing `h`, so accept both and keep the result in
+/// the sane 1 hour..7 days range.
+fn parse_update_interval(raw: &str) -> Option<u64> {
+    let raw = raw.trim().trim_end_matches(&['h', 'H'][..]).trim();
+    let hours: f64 = raw.parse().ok()?;
+    if !hours.is_finite() || hours <= 0.0 {
+        return None;
+    }
+    Some((hours.round() as u64).clamp(1, 24 * 7))
+}
+
 fn header_url(headers: &HeaderMap, name: &str) -> Option<String> {
     let value = headers.get(name)?.to_str().ok()?.trim();
     if value.is_empty() {
@@ -182,6 +198,11 @@ fn metadata_from_headers(headers: &HeaderMap) -> SubscriptionMeta {
     metadata.announce = header_text(headers, "announce").unwrap_or_default();
     metadata.support_url = header_url(headers, "support-url").unwrap_or_default();
     metadata.web_page_url = header_url(headers, "profile-web-page-url").unwrap_or_default();
+    metadata.update_interval_hours = headers
+        .get("profile-update-interval")
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_update_interval)
+        .unwrap_or(0);
     if metadata.title.is_empty() {
         if let Some(name) = headers
             .get("content-disposition")
@@ -243,6 +264,12 @@ fn split_inline_metadata(body: &str) -> (SubscriptionMeta, String) {
                             }
                         }
                     }
+                    "profile-update-interval" => {
+                        if metadata.update_interval_hours == 0 {
+                            metadata.update_interval_hours =
+                                parse_update_interval(value).unwrap_or(0);
+                        }
+                    }
                     _ => {}
                 }
                 if matches!(
@@ -253,6 +280,7 @@ fn split_inline_metadata(body: &str) -> (SubscriptionMeta, String) {
                         | "announce"
                         | "support-url"
                         | "profile-web-page-url"
+                        | "profile-update-interval"
                 ) {
                     continue;
                 }
@@ -282,6 +310,9 @@ fn merge_metadata(target: &mut SubscriptionMeta, fallback: SubscriptionMeta) {
     }
     if target.web_page_url.is_empty() {
         target.web_page_url = fallback.web_page_url;
+    }
+    if target.update_interval_hours == 0 {
+        target.update_interval_hours = fallback.update_interval_hours;
     }
     split_title_description(&mut target.title, &mut target.description);
 }
@@ -326,16 +357,21 @@ pub fn new_hwid() -> String {
 /// request has no `x-hwid` header, so every download presents the same device
 /// id. `None` keeps the old behavior for callers without a stored id.
 pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription, String> {
-    fetch_subscription_with_hwid(url, None, None).await
+    fetch_subscription_with_hwid(url, None, None, None).await
 }
 
 /// Download a subscription. `proxy` is an optional HTTP proxy (the Android
 /// build passes the local `ruleset-in` mixed inbound so the request leaves
-/// through the tunnel instead of the carrier's direct network).
+/// through the tunnel instead of the carrier's direct network). `host_ip`
+/// pins the subscription host to a known address: on Android the system DNS
+/// belongs to the VPN while it is up, so an excluded app cannot resolve the
+/// provider directly; caching the IP before the tunnel starts keeps the direct
+/// attempt working even when the active node is dead.
 pub async fn fetch_subscription_with_hwid(
     url: &str,
     hwid: Option<&str>,
     proxy: Option<&str>,
+    host_ip: Option<&str>,
 ) -> Result<FetchedSubscription, String> {
     let url = validate_subscription_url(url)?;
 
@@ -349,6 +385,15 @@ pub async fn fetch_subscription_with_hwid(
                 attempt.stop()
             }
         }));
+    if let Some(host_ip) = host_ip.map(str::trim).filter(|value| !value.is_empty()) {
+        if let Some(host) = url.host_str() {
+            let ip: std::net::IpAddr = host_ip
+                .parse()
+                .map_err(|e| format!("некорректный IP подписки: {e}"))?;
+            let port = url.port_or_known_default().unwrap_or(443);
+            builder = builder.resolve(host, std::net::SocketAddr::new(ip, port));
+        }
+    }
     builder = match proxy.map(str::trim).filter(|value| !value.is_empty()) {
         Some(proxy) => {
             let proxy = reqwest::Proxy::all(proxy)
@@ -474,12 +519,25 @@ mod tests {
             "profile-web-page-url",
             HeaderValue::from_static("https://example.com/account"),
         );
+        headers.insert("profile-update-interval", HeaderValue::from_static("24"));
         let metadata = metadata_from_headers(&headers);
         assert_eq!(metadata.title, "My VPN");
         assert_eq!(metadata.description, "Fast and stable");
         assert_eq!(metadata.announce, "Maintenance at 3:00");
         assert_eq!(metadata.support_url, "https://t.me/support");
         assert_eq!(metadata.web_page_url, "https://example.com/account");
+        assert_eq!(metadata.update_interval_hours, 24);
+    }
+
+    #[test]
+    fn update_interval_accepts_hours_and_clamps() {
+        assert_eq!(parse_update_interval("12"), Some(12));
+        assert_eq!(parse_update_interval(" 6h "), Some(6));
+        assert_eq!(parse_update_interval("0.5"), Some(1));
+        assert_eq!(parse_update_interval("0"), None);
+        assert_eq!(parse_update_interval("-3"), None);
+        assert_eq!(parse_update_interval("soon"), None);
+        assert_eq!(parse_update_interval("1000"), Some(24 * 7));
     }
 
     #[test]
@@ -506,12 +564,15 @@ mod tests {
         let body = "#profile-title: Inline VPN\n\
                     #profile-description: Inline description\n\
                     #support-url: https://t.me/inline\n\
+                    #profile-update-interval: 6\n\
                     vless://11111111-1111-1111-1111-111111111111@a.example:443#A\n";
         let (inline, cleaned) = split_inline_metadata(body);
         assert_eq!(inline.title, "Inline VPN");
         assert_eq!(inline.description, "Inline description");
         assert_eq!(inline.support_url, "https://t.me/inline");
+        assert_eq!(inline.update_interval_hours, 6);
         assert!(!cleaned.contains("profile-title"));
+        assert!(!cleaned.contains("profile-update-interval"));
         assert!(cleaned.contains("vless://"));
 
         let mut header = SubscriptionMeta {

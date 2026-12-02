@@ -117,6 +117,8 @@ import app.protogrid.client.ui.Pg
 import app.protogrid.client.ui.PrimaryButton
 import app.protogrid.client.ui.ProtocolBadge
 import app.protogrid.client.ui.ProtoGridTheme
+import app.protogrid.client.ui.cleanServerName
+import app.protogrid.client.ui.countryFlag
 import app.protogrid.client.ui.RoutingScreen
 import app.protogrid.client.ui.SectionLabel
 import app.protogrid.client.ui.ServerRow
@@ -536,6 +538,22 @@ private fun ProtoGridApp(
         activeId = store.activeId()
     }
 
+    fun resolveCountryFlags() {
+        reconnectScope.launch {
+            val changed = withContext(Dispatchers.IO) { store.resolveCountries() }
+            if (changed) reload()
+        }
+    }
+
+    // Existing servers predate the Android GeoIP lookup: fill their flags once
+    // per launch. New imports trigger the same resolver after they land.
+    LaunchedEffect(Unit) {
+        val changed = withContext(Dispatchers.IO) {
+            if (profiles.isEmpty()) false else store.resolveCountries()
+        }
+        if (changed) reload()
+    }
+
     fun handleServersAfterDelete(previousActive: String?) {
         val connected = status == VpnStatus.Connected || status == VpnStatus.Connecting
         if (!connected) return
@@ -574,6 +592,7 @@ private fun ProtoGridApp(
     fun importText(text: String) {
         val result = store.importText(text)
         reload()
+        if (result.added > 0) resolveCountryFlags()
         if (result.added == 0 && result.errors.isNotEmpty()) {
             addError = result.errors.joinToString("\n")
             return
@@ -597,6 +616,7 @@ private fun ProtoGridApp(
         reconnectScope.launch {
             val result = withContext(Dispatchers.IO) { store.addSubscription(url, name) }
             reload()
+            if (result.added > 0) resolveCountryFlags()
             busy = null
             if (result.added > 0) {
                 subscriptions.firstOrNull { it.url == url.trim() }?.let {
@@ -631,6 +651,7 @@ private fun ProtoGridApp(
         reconnectScope.launch {
             val result = withContext(Dispatchers.IO) { store.refreshSubscription(sub.id) }
             reload()
+            if (result.added > 0) resolveCountryFlags()
             busy = null
             SubscriptionScheduler.syncOne(context, sub.id)
             notice = when {
@@ -1292,8 +1313,21 @@ private fun OverviewScreen(
 
                 if (activeProfile != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val flag = countryFlag(activeProfile.country)
+                        if (flag.isNotEmpty()) {
+                            Text(
+                                text = flag,
+                                fontSize = 17.sp,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                        }
                         Text(
-                            text = activeProfile.name,
+                            text = if (flag.isEmpty()) {
+                                activeProfile.name
+                            } else {
+                                cleanServerName(activeProfile.name)
+                            },
                             modifier = Modifier.weight(1f),
                             color = Pg.text,
                             fontFamily = Inter,
@@ -2455,6 +2489,13 @@ private fun SubscriptionCard(
                         color = Pg.accent2,
                         trackColor = Pg.panel2,
                     )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = "Осталось ${formatBytes((sub.total - sub.used).coerceAtLeast(0))}",
+                        color = Pg.faint,
+                        fontFamily = Inter,
+                        fontSize = 10.sp,
+                    )
                 }
 
                 sub.used > 0 -> Text(
@@ -2462,6 +2503,16 @@ private fun SubscriptionCard(
                     color = Pg.muted,
                     fontFamily = Inter,
                     fontSize = 11.sp,
+                )
+            }
+
+            if (sub.upload > 0 || sub.download > 0) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = "Отдано ${formatBytes(sub.upload)} · Получено ${formatBytes(sub.download)}",
+                    color = Pg.faint,
+                    fontFamily = Inter,
+                    fontSize = 10.sp,
                 )
             }
 
@@ -2485,6 +2536,11 @@ private fun SubscriptionCard(
                 text = "${sub.serverCount} ${profilesWord(sub.serverCount)}" +
                     if (sub.lastUpdated != null) {
                         " · обновлено ${formatDateTime(sub.lastUpdated)}"
+                    } else {
+                        ""
+                    } +
+                    if (sub.autoUpdate) {
+                        " · каждые ${sub.updateIntervalHours} ч"
                     } else {
                         ""
                     },
