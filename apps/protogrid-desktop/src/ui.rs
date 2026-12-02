@@ -1101,276 +1101,13 @@ fn transport_label(transport: Transport) -> &'static str {
     }
 }
 
-fn country_code(name: &str) -> Option<String> {
-    const PLACES: &[(&str, &str)] = &[
-        ("нью-йорк", "US"),
-        ("нью йорк", "US"),
-        ("new york", "US"),
-        ("лос-анджелес", "US"),
-        ("los angeles", "US"),
-        ("сан-франциско", "US"),
-        ("san francisco", "US"),
-        ("сан-паулу", "BR"),
-        ("sao paulo", "BR"),
-        ("são paulo", "BR"),
-        ("буэнос-айрес", "AR"),
-        ("buenos aires", "AR"),
-        ("тель-авив", "IL"),
-        ("tel aviv", "IL"),
-        ("эр-рияд", "SA"),
-        ("riyadh", "SA"),
-        ("амстердам", "NL"),
-        ("amsterdam", "NL"),
-        ("франкфурт", "DE"),
-        ("frankfurt", "DE"),
-        ("хельсинки", "FI"),
-        ("helsinki", "FI"),
-        ("токио", "JP"),
-        ("tokyo", "JP"),
-        ("сингапур", "SG"),
-        ("singapore", "SG"),
-        ("лондон", "GB"),
-        ("london", "GB"),
-        ("париж", "FR"),
-        ("paris", "FR"),
-        ("берлин", "DE"),
-        ("berlin", "DE"),
-        ("варшава", "PL"),
-        ("warsaw", "PL"),
-        ("стамбул", "TR"),
-        ("istanbul", "TR"),
-        ("дубай", "AE"),
-        ("dubai", "AE"),
-        ("сеул", "KR"),
-        ("seoul", "KR"),
-        ("гонконг", "HK"),
-        ("hong kong", "HK"),
-        ("тайвань", "TW"),
-        ("taiwan", "TW"),
-        ("рига", "LV"),
-        ("riga", "LV"),
-        ("вильнюс", "LT"),
-        ("vilnius", "LT"),
-        ("таллин", "EE"),
-        ("tallinn", "EE"),
-        ("киев", "UA"),
-        ("kyiv", "UA"),
-        ("kiev", "UA"),
-        ("москва", "RU"),
-        ("moscow", "RU"),
-        ("петербург", "RU"),
-        ("saint petersburg", "RU"),
-        ("алматы", "KZ"),
-        ("almaty", "KZ"),
-        ("ереван", "AM"),
-        ("yerevan", "AM"),
-        ("тбилиси", "GE"),
-        ("tbilisi", "GE"),
-        ("баку", "AZ"),
-        ("baku", "AZ"),
-        ("сидней", "AU"),
-        ("sydney", "AU"),
-        ("мельбурн", "AU"),
-        ("melbourne", "AU"),
-        ("торонто", "CA"),
-        ("toronto", "CA"),
-        ("монреаль", "CA"),
-        ("montreal", "CA"),
-        ("чикаго", "US"),
-        ("chicago", "US"),
-        ("майами", "US"),
-        ("miami", "US"),
-        ("даллас", "US"),
-        ("dallas", "US"),
-        ("сиэтл", "US"),
-        ("seattle", "US"),
-        ("ашберн", "US"),
-        ("ashburn", "US"),
-        ("финикс", "US"),
-        ("phoenix", "US"),
-        ("атланта", "US"),
-        ("atlanta", "US"),
-        ("денвер", "US"),
-        ("denver", "US"),
-        ("вашингтон", "US"),
-        ("washington", "US"),
-        ("хьюстон", "US"),
-        ("houston", "US"),
-        ("нью-джерси", "US"),
-        ("new jersey", "US"),
-        ("цюрих", "CH"),
-        ("zurich", "CH"),
-        ("вена", "AT"),
-        ("vienna", "AT"),
-        ("прага", "CZ"),
-        ("prague", "CZ"),
-        ("будапешт", "HU"),
-        ("budapest", "HU"),
-        ("бухарест", "RO"),
-        ("bucharest", "RO"),
-        ("софия", "BG"),
-        ("sofia", "BG"),
-        ("афины", "GR"),
-        ("athens", "GR"),
-        ("мадрид", "ES"),
-        ("madrid", "ES"),
-        ("лиссабон", "PT"),
-        ("lisbon", "PT"),
-        ("милан", "IT"),
-        ("milan", "IT"),
-        ("рим", "IT"),
-        ("rome", "IT"),
-        ("осло", "NO"),
-        ("oslo", "NO"),
-        ("стокгольм", "SE"),
-        ("stockholm", "SE"),
-        ("копенгаген", "DK"),
-        ("copenhagen", "DK"),
-        ("минск", "BY"),
-        ("minsk", "BY"),
-        ("кишинёв", "MD"),
-        ("кишинев", "MD"),
-        ("chisinau", "MD"),
-        ("ташкент", "UZ"),
-        ("tashkent", "UZ"),
-        ("бишкек", "KG"),
-        ("bishkek", "KG"),
-        ("мумбаи", "IN"),
-        ("mumbai", "IN"),
-        ("дели", "IN"),
-        ("delhi", "IN"),
-        ("бангалор", "IN"),
-        ("bangalore", "IN"),
-        ("джакарта", "ID"),
-        ("jakarta", "ID"),
-        ("бангкок", "TH"),
-        ("bangkok", "TH"),
-        ("ханой", "VN"),
-        ("hanoi", "VN"),
-        ("манила", "PH"),
-        ("manila", "PH"),
-        ("каир", "EG"),
-        ("cairo", "EG"),
-        ("йоханнесбург", "ZA"),
-        ("johannesburg", "ZA"),
-        ("россия", "RU"),
-        ("russia", "RU"),
-        ("германия", "DE"),
-        ("germany", "DE"),
-        ("нидерланды", "NL"),
-        ("netherlands", "NL"),
-        ("финляндия", "FI"),
-        ("finland", "FI"),
-        ("япония", "JP"),
-        ("japan", "JP"),
-        ("сша", "US"),
-        ("usa", "US"),
-        ("united states", "US"),
-        ("великобритания", "GB"),
-        ("united kingdom", "GB"),
-        ("england", "GB"),
-        ("франция", "FR"),
-        ("france", "FR"),
-        ("швейцария", "CH"),
-        ("switzerland", "CH"),
-        ("швеция", "SE"),
-        ("sweden", "SE"),
-        ("польша", "PL"),
-        ("poland", "PL"),
-        ("турция", "TR"),
-        ("turkey", "TR"),
-    ];
-    if let Some(code) = emoji_country_code(name) {
-        return Some(code);
-    }
-    let lower = name.to_lowercase();
-    if let Some((_, code)) = PLACES.iter().find(|(needle, _)| lower.starts_with(needle)) {
-        return Some((*code).to_string());
-    }
-    leading_country_code(name)
-}
-
-/// Reads a country from the regional-indicator pair of a flag emoji, e.g.
-/// `🇩🇪`. Many subscription names carry one even without a city name.
-fn emoji_country_code(name: &str) -> Option<String> {
-    fn regional(c: char) -> bool {
-        ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
-    }
-    let mut previous = None;
-    for current in name.chars() {
-        if let Some(previous) = previous {
-            if regional(previous) && regional(current) {
-                let first = char::from_u32('A' as u32 + (previous as u32 - 0x1F1E6))?;
-                let second = char::from_u32('A' as u32 + (current as u32 - 0x1F1E6))?;
-                let code = format!("{first}{second}");
-                if crate::flags::index(&code).is_some() {
-                    return Some(code);
-                }
-            }
-        }
-        previous = Some(current);
-    }
-    None
-}
-
-/// Accepts names that start with an ISO code such as `DE-1` or `US Frankfurt`,
-/// but not words that merely start with two letters (`Vless-…`).
-fn leading_country_code(name: &str) -> Option<String> {
-    let mut chars = name.trim_start().chars();
-    let first = chars.next()?;
-    let second = chars.next()?;
-    if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
-        return None;
-    }
-    let third = chars.next();
-    if third.is_some_and(char::is_alphabetic) {
-        return None;
-    }
-    // "DE-1" and "de_2" are codes, "My server" is not.
-    let separated = third.is_none()
-        || third
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | '·' | '|' | ':' | '.'));
-    let uppercase = first.is_ascii_uppercase() && second.is_ascii_uppercase();
-    if !separated && !uppercase {
-        return None;
-    }
-    let code = format!(
-        "{}{}",
-        first.to_ascii_uppercase(),
-        second.to_ascii_uppercase()
-    );
-    crate::flags::index(&code).is_some().then_some(code)
-}
-
-/// Reads the exit country from names that spell the route out, for example
-/// `RU→DE` or `🇷🇺 → 🇩🇪`. Last fallback: only used when neither GeoIP nor
-/// the flag emoji / city / prefix in the name produced a code.
-fn exit_country_from_name(name: &str) -> Option<String> {
-    const ARROWS: &[&str] = &["→", "⟶", "➜", "⇒", "»", "->", "=>"];
-    let (index, width) = ARROWS
-        .iter()
-        .filter_map(|arrow| name.rfind(arrow).map(|index| (index, arrow.len())))
-        .max_by_key(|(index, _)| *index)?;
-    let suffix = name[index + width..].trim();
-    if suffix.is_empty() {
-        return None;
-    }
-    country_code(suffix)
-}
-
+/// Flag for the server row. The shared core owns the heuristics: an explicit
+/// route in the name (`RU → DE`) beats GeoIP, because a chained config
+/// resolves to its RU entry while the traffic leaves elsewhere. Without a
+/// route the real address wins; name hints are only the last fallback.
 fn server_country(server: &Server) -> Option<String> {
-    // The address is what other clients use: the flag comes from the GeoIP
-    // lookup performed on add/refresh and stored in `country`. Provider names
-    // are free-form text and may be stale, renamed or simply wrong, so they are
-    // only a fallback while the lookup has not produced a code yet.
-    let stored = server.country.trim();
-    if stored.len() == 2 && stored.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        return Some(stored.to_ascii_uppercase());
-    }
-    // Name hints run before the route suffix: a flag emoji or a city says more
-    // about the node the provider put in the name than "RU → DE" says about
-    // the endpoint we are actually going to connect to.
-    country_code(&server.name).or_else(|| exit_country_from_name(&server.name))
+    protogrid_core::geo::server_country(&server.name, &server.country, &server.exit_country)
+        .filter(|code| crate::flags::index(code).is_some())
 }
 
 /// Server name for the UI: never includes the provider's flag emoji.
@@ -3444,11 +3181,19 @@ fn server_row(
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(
+                    let name_response = ui.add(
                         egui::Label::new(theme::semibold(plain_name(server), 13.0))
                             .truncate()
                             .selectable(false),
                     );
+                    if !server.exit_ip.trim().is_empty() || !server.exit_country.trim().is_empty() {
+                        let detail = match (server.exit_country.as_str(), server.exit_ip.as_str()) {
+                            ("", ip) => format!("Выход: {ip}"),
+                            (country, "") => format!("Выход: {country}"),
+                            (country, ip) => format!("Выход: {country} · {ip}"),
+                        };
+                        name_response.on_hover_text(detail);
+                    }
                     ui.add(
                         egui::Label::new(
                             RichText::new(server_target(server))
@@ -9065,10 +8810,16 @@ fn help_modal(ui: &mut Ui, p: &Palette, view: &mut View) {
 
 fn import_is_subscription(text: &str) -> bool {
     let trimmed = text.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    !trimmed.is_empty()
-        && !trimmed.contains(['\n', '\r'])
-        && (lower.starts_with("http://") || lower.starts_with("https://"))
+    if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
+        return false;
+    }
+    // Happ/Hiddify/V2Ray deep links wrap either a subscription URL or a share
+    // link; only the former is a subscription.
+    let candidate = protogrid_core::link::unwrap_client_link(trimmed)
+        .map(|(_, url)| url)
+        .unwrap_or_else(|| trimmed.to_string());
+    let lower = candidate.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 fn import_modal(ui: &mut Ui, p: &Palette, view: &mut View, snapshot: &Snapshot, engine: &Engine) {
@@ -10823,8 +10574,8 @@ pub fn show(ui: &mut Ui, view: &mut View, snapshot: &Snapshot, engine: &Engine) 
 #[cfg(test)]
 mod tests {
     use super::{
-        exit_country_from_name, plain_name, server_country, validate_core_path, validate_dns,
-        validate_test_url, Protocol, Server,
+        plain_name, server_country, validate_core_path, validate_dns, validate_test_url, Protocol,
+        Server,
     };
     use protogrid_core::util::clean_label;
 
@@ -10854,26 +10605,6 @@ mod tests {
     }
 
     #[test]
-    fn country_badge_uses_exit_country_from_route_name() {
-        assert_eq!(exit_country_from_name("RU→DE").as_deref(), Some("DE"));
-        assert_eq!(exit_country_from_name("RU → US").as_deref(), Some("US"));
-        assert_eq!(exit_country_from_name("RU->NL").as_deref(), Some("NL"));
-        assert_eq!(
-            exit_country_from_name("🇷🇺 → 🇩🇪 Frankfurt").as_deref(),
-            Some("DE")
-        );
-        assert_eq!(
-            exit_country_from_name("RU → Germany").as_deref(),
-            Some("DE")
-        );
-        assert_eq!(
-            exit_country_from_name("RU → New York").as_deref(),
-            Some("US")
-        );
-        assert_eq!(exit_country_from_name("Frankfurt"), None);
-    }
-
-    #[test]
     fn flag_emoji_is_stripped_from_names() {
         let mut server = Server::new(Protocol::Vless);
         server.name = "🇷🇺 RU → DE · vless".into();
@@ -10883,16 +10614,24 @@ mod tests {
     }
 
     #[test]
-    fn flag_prefers_geolocation_then_name_hints_then_route() {
+    fn flag_uses_exit_then_label_then_route_then_geoip() {
         let mut server = Server::new(Protocol::Vless);
-        server.name = "🇷🇺 RU → DE · vless".into();
-        server.country = "NL".into();
-        assert_eq!(server_country(&server).as_deref(), Some("NL"));
-        // Without GeoIP the flag emoji / prefix in the name wins over the route.
-        server.country.clear();
+        server.name = "🇩🇪 RU → DE · vless".into();
+        server.country = "RU".into();
+        // A measured exit is ground truth.
+        server.exit_country = "SE".into();
+        assert_eq!(server_country(&server).as_deref(), Some("SE"));
+        // Without it, the provider label (first emoji) wins, like Happ.
+        server.exit_country.clear();
+        assert_eq!(server_country(&server).as_deref(), Some("DE"));
+        // Our route hint fills the gap when the label has no country.
+        server.name = "Node → Germany".into();
+        assert_eq!(server_country(&server).as_deref(), Some("DE"));
+        // GeoIP is the last resort.
+        server.name = "Node 1".into();
         assert_eq!(server_country(&server).as_deref(), Some("RU"));
-        // The route suffix is the last fallback.
-        server.name = "Node → DE".into();
+        server.country.clear();
+        server.name = "Frankfurt".into();
         assert_eq!(server_country(&server).as_deref(), Some("DE"));
     }
 }

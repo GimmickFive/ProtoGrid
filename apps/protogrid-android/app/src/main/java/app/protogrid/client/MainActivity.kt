@@ -98,6 +98,7 @@ import java.util.Locale
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.protogrid.client.data.AndroidSettings
@@ -106,6 +107,7 @@ import app.protogrid.client.data.ProfileStore
 import app.protogrid.client.data.ProfileSummary
 import app.protogrid.client.data.SubscriptionInfo
 import app.protogrid.client.data.SubscriptionScheduler
+import app.protogrid.client.data.unwrapClientLink
 import app.protogrid.client.qr.QrImage
 import app.protogrid.client.ui.BrandLogo
 import app.protogrid.client.ui.GhostButton
@@ -231,11 +233,14 @@ private fun areNotificationsAllowed(context: Context): Boolean =
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
 
-private fun isSubscriptionLink(text: String): Boolean {
-    val trimmed = text.trim()
+/** How often the proven exit IP is re-checked while the VPN is connected. */
+private const val EXIT_INFO_REFRESH_MS = 10 * 60 * 1000L
+
+private fun isSubscriptionLink(text: String): Boolean {    val trimmed = text.trim()
     if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) return false
-    return trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
+    val candidate = unwrapClientLink(trimmed)?.second ?: trimmed
+    return candidate.startsWith("http://", ignoreCase = true) ||
+        candidate.startsWith("https://", ignoreCase = true)
 }
 
 @Composable
@@ -552,6 +557,19 @@ private fun ProtoGridApp(
             if (profiles.isEmpty()) false else store.resolveCountries()
         }
         if (changed) reload()
+    }
+
+    // Once connected, replace label/GeoIP guesses with the real exit IP — the
+    // same source v2rayN and Hiddify use. Re-check every 10 minutes so an
+    // `auto`/urltest switch updates the flag without a reconnect.
+    LaunchedEffect(status, activeId) {
+        if (status != VpnStatus.Connected) return@LaunchedEffect
+        while (true) {
+            val id = activeId ?: return@LaunchedEffect
+            val changed = withContext(Dispatchers.IO) { store.refreshExitInfo(id) }
+            if (changed) reload()
+            delay(EXIT_INFO_REFRESH_MS)
+        }
     }
 
     fun handleServersAfterDelete(previousActive: String?) {

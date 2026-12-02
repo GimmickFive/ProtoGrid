@@ -128,6 +128,11 @@ const NODE_REACH_TIMEOUT_MS: u64 = 3000;
 /// like this at once, so rotation needs more patience than for a dead port:
 /// cycling restarts the core and drops every live connection for nothing.
 const HEALTH_DEGRADED_FAILURES_BEFORE_FAILOVER: u32 = 4;
+/// How often the proven exit IP/country is re-checked while connected. Ten
+/// minutes is enough to notice an `auto`/urltest switch without hammering the
+/// IP-info endpoint from every connected client.
+const EXIT_INFO_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const EXIT_INFO_TIMEOUT_MS: u64 = 7000;
 /// Minimum gap between automatic switches when the endpoint itself is dead.
 /// Rotation is cheap and a dead port will not recover by waiting; this only
 /// stops a tight loop when every candidate is down.
@@ -1960,6 +1965,8 @@ impl Engine {
                 // A different endpoint may be in another country.
                 if existing.address != server.address || existing.port != server.port {
                     server.country.clear();
+                    server.exit_country.clear();
+                    server.exit_ip.clear();
                 }
             }
         }
@@ -2112,6 +2119,15 @@ impl Engine {
     }
 
     pub fn add_subscription(&self, name: String, url: String) {
+        // Accept the deep links other clients share (Happ, Hiddify, v2rayN,
+        // Clash, sing-box). Encrypted `happ://crypt…` links are left alone.
+        let (link_name, url) =
+            protogrid_core::link::unwrap_client_link(&url).unwrap_or_else(|| (String::new(), url));
+        let name = if name.trim().is_empty() {
+            link_name
+        } else {
+            name
+        };
         if self.lock().busy.contains("sub-add") {
             return;
         }
@@ -3525,6 +3541,16 @@ async fn refresh_subscription_inner(
             .filter(|server| !server.country.trim().is_empty())
             .map(|server| (server.id.clone(), server.country.clone()))
             .collect();
+        let old_exit: HashMap<String, (String, String)> = old_servers
+            .iter()
+            .filter(|server| !server.exit_country.trim().is_empty())
+            .map(|server| {
+                (
+                    server.id.clone(),
+                    (server.exit_country.clone(), server.exit_ip.clone()),
+                )
+            })
+            .collect();
         let mut new_servers = Vec::new();
         for mut server in fetched.servers {
             server.subscription_id = Some(id.to_string());
@@ -3535,6 +3561,14 @@ async fn refresh_subscription_inner(
                 if server.country.trim().is_empty() {
                     if let Some(country) = old_country.get(&server.id) {
                         server.country = country.clone();
+                    }
+                }
+                // Keep the measured exit across refreshes as well: it is the
+                // flag the user actually trusts.
+                if server.exit_country.trim().is_empty() {
+                    if let Some((country, ip)) = old_exit.get(&server.id) {
+                        server.exit_country = country.clone();
+                        server.exit_ip = ip.clone();
                     }
                 }
             }
@@ -4601,6 +4635,88 @@ fn endpoint_label(server: &Server) -> String {
     )
 }
 
+/// Asks an IP-info endpoint through the local proxy where traffic really
+/// leaves, and stores the country on the server. This is the only source that
+/// is correct for chained configs (`RU → DE`) and `auto` entries: GeoIP of the
+/// entry address reports the RU gateway, not the exit node.
+async fn refresh_exit_info(inner: &Arc<Mutex<Inner>>, ctx: &egui::Context, server_id: &str) {
+    let (port, endpoint) = {
+        let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.status != ConnStatus::Connected
+            || guard.connected_server_id.as_deref() != Some(server_id)
+        {
+            return;
+        }
+        // Hiddify's `ipinfo-url` lets the provider choose the exit-IP service.
+        let endpoint = guard
+            .config
+            .server(server_id)
+            .and_then(|server| server.subscription_id.as_deref())
+            .and_then(|id| guard.config.subscriptions.iter().find(|sub| sub.id == id))
+            .map(|sub| sub.metadata.ipinfo_url.trim().to_string())
+            .filter(|url| !url.is_empty());
+        (guard.config.settings.effective_http_port(), endpoint)
+    };
+    let Ok((country, ip)) = ping::exit_info(port, endpoint.as_deref(), EXIT_INFO_TIMEOUT_MS).await
+    else {
+        return;
+    };
+    let mut changed = false;
+    {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.status != ConnStatus::Connected
+            || guard.connected_server_id.as_deref() != Some(server_id)
+        {
+            return;
+        }
+        if let Some(server) = guard
+            .config
+            .servers
+            .iter_mut()
+            .find(|server| server.id == server_id)
+        {
+            if server.exit_country != country || server.exit_ip != ip {
+                server.exit_country = country.clone();
+                server.exit_ip = ip.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = guard.persist();
+            guard.touch();
+        }
+    }
+    if changed {
+        let detail = if ip.is_empty() {
+            country
+        } else {
+            format!("{country} · {ip}")
+        };
+        push_log(inner, ctx, "app", Some("info"), format!("Выход: {detail}"));
+        ctx.request_repaint();
+    }
+}
+
+/// Re-checks the proven exit while a connection stays up, so `auto`/urltest
+/// switches and provider-side re-routing update the flag without a reconnect.
+fn spawn_exit_info_monitor(inner: Arc<Mutex<Inner>>, ctx: egui::Context, run_id: u64) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(EXIT_INFO_INTERVAL).await;
+            let server_id = {
+                let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.run_id != run_id || guard.status != ConnStatus::Connected {
+                    return;
+                }
+                guard.connected_server_id.clone()
+            };
+            if let Some(id) = server_id {
+                refresh_exit_info(&inner, &ctx, &id).await;
+            }
+        }
+    });
+}
+
 /// Periodically probes the tunnel through the local HTTP port. Before
 /// failing over it checks whether the endpoint itself answers TCP, so a
 /// DPI-degraded path is reported as such and does not rotate the whole list
@@ -5278,6 +5394,12 @@ async fn try_hot_switch(
                 Some("info"),
                 format!("Переключено: {target_name}"),
             );
+            let info_inner = inner.clone();
+            let info_ctx = ctx.clone();
+            let info_id = target_id.clone();
+            tokio::spawn(async move {
+                refresh_exit_info(&info_inner, &info_ctx, &info_id).await;
+            });
             ctx.request_repaint();
             Some(Ok(ConnectOutcome::Healthy))
         }
@@ -5747,6 +5869,15 @@ async fn connect_core(
         run_id,
         u32::from(degraded.is_some()),
     );
+    {
+        let info_inner = inner.clone();
+        let info_ctx = ctx.clone();
+        let info_id = active_id.clone();
+        tokio::spawn(async move {
+            refresh_exit_info(&info_inner, &info_ctx, &info_id).await;
+        });
+        spawn_exit_info_monitor(inner.clone(), ctx.clone(), run_id);
+    }
     ctx.request_repaint();
     match degraded {
         Some((message, _)) => Ok(ConnectOutcome::Degraded(message)),
@@ -5901,6 +6032,8 @@ fn core_config_changed(before: &[Server], after: &[Server]) -> bool {
             .map(|mut server| {
                 server.name.clear();
                 server.country.clear();
+                server.exit_country.clear();
+                server.exit_ip.clear();
                 server
             })
             .collect();

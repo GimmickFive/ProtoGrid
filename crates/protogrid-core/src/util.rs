@@ -45,21 +45,35 @@ pub fn split_list(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// Removes flag emoji (regional-indicator pairs) and the emoji variation
-/// selector from provider-supplied text. Subscriptions often prefix server
-/// names with a flag, but native clients draw their own flag from the country
-/// code and the bundled fonts have no glyphs for those code points, so they
-/// would otherwise render as `?`.
-pub fn strip_flag_emoji(text: &str) -> String {
-    text.chars()
-        .filter(|c| !('\u{1F1E6}'..='\u{1F1FF}').contains(c) && *c != '\u{FE0F}')
-        .collect()
+/// Removes emoji and pictographs from provider-supplied text. Subscriptions
+/// often prefix server names with flags or other emoji, but native clients draw
+/// their own flag from the country code and the bundled fonts only cover a
+/// small emoji subset, so unsupported characters would render as `?`.
+///
+/// Route arrows (`→`, `⟶`, `➜`, `⇒`, `»`) are kept because they carry meaning
+/// in names such as `RU → DE`.
+pub fn strip_emoji(text: &str) -> String {
+    text.chars().filter(|c| !is_emoji(*c)).collect()
 }
 
-/// Visible label built from provider text: flag emoji removed, whitespace
-/// collapsed and leftover separators trimmed.
+fn is_emoji(c: char) -> bool {
+    // `➜` (U+279C) is a dingbat, but providers use it as a route arrow.
+    if c == '\u{279C}' {
+        return false;
+    }
+    matches!(c,
+        '\u{1F000}'..='\u{1FAFF}'   // emoji, flags, pictographs
+        | '\u{2600}'..='\u{27BF}'   // misc symbols and dingbats
+        | '\u{2B00}'..='\u{2BFF}'   // extra arrows and stars
+        | '\u{FE0F}' | '\u{200D}' | '\u{20E3}'
+        | '\u{E0020}'..='\u{E007F}' // emoji tag sequences
+    )
+}
+
+/// Visible label built from provider text: emoji removed, whitespace collapsed
+/// and leftover separators trimmed.
 pub fn clean_label(text: &str) -> String {
-    let collapsed = strip_flag_emoji(text)
+    let collapsed = strip_emoji(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -156,10 +170,15 @@ mod tests {
 
     #[test]
     fn flags_are_kept_out_of_visible_labels() {
-        assert_eq!(strip_flag_emoji("🇷🇺 RU → 🇩🇪"), " RU → ");
+        assert_eq!(strip_emoji("🇷🇺 RU → 🇩🇪"), " RU → ");
         assert_eq!(clean_label("🇷🇺 RU → DE · vless"), "RU → DE · vless");
         assert_eq!(clean_label("🇩🇪 Frankfurt"), "Frankfurt");
         assert_eq!(clean_label("🇷🇺"), "");
+        // Unsupported pictographs must not turn into "?" either.
+        assert_eq!(clean_label("🌐 RU → auto"), "RU → auto");
+        assert_eq!(clean_label("❓ RU → auto"), "RU → auto");
+        // Route arrows survive.
+        assert_eq!(clean_label("RU ➜ DE"), "RU ➜ DE");
         assert_eq!(clean_label("  ·  vless  ·  "), "vless");
     }
 }

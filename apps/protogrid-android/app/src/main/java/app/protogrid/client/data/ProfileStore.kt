@@ -73,6 +73,8 @@ class ProfileStore(context: Context) {
                 if (!supportedByCore(item)) continue
                 val id = item.optString("id")
                 if (id.isBlank()) continue
+                // A measured exit beats every label/GeoIP guess on the badge.
+                val exit = normalizeCountry(item.optString("exit_country"))
                 add(
                     ProfileSummary(
                         id = id,
@@ -80,7 +82,7 @@ class ProfileStore(context: Context) {
                         protocol = item.optString("protocol"),
                         address = item.optString("address"),
                         port = item.optInt("port"),
-                        country = item.optString("country").trim().uppercase(),
+                        country = exit ?: normalizeCountry(item.optString("country")).orEmpty(),
                     ),
                 )
             }
@@ -210,43 +212,161 @@ class ProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /**
-     * Fills `country` for servers that never had a GeoIP lookup. Uses the same
-     * Rust resolver and providers as the desktop client, stores the codes back
-     * into the server list, and returns true when anything changed.
+     * Resolves the flag country for every server with the same rules as the
+     * desktop badge: measured exit, route in the name, provider label, GeoIP.
+     * Only servers with none of those hit the network.
+     * Stores the result back into the server list and returns true when
+     * anything changed.
      *
      * Blocks on network, so call it from a background dispatcher.
      */
-    fun resolveCountries(): Boolean = synchronized(SUBSCRIPTION_LOCK) {
-        val servers = storedServers()
-        val hosts = linkedSetOf<String>()
-        for (index in 0 until servers.length()) {
-            val item = servers.optJSONObject(index) ?: continue
-            if (item.optString("country").trim().length == 2) continue
-            val address = item.optString("address").trim()
-            if (address.isNotEmpty()) hosts += address
+    fun resolveCountries(): Boolean {
+        val request = synchronized(SUBSCRIPTION_LOCK) {
+            val servers = storedServers()
+            if (servers.length() == 0) return false
+            val request = JSONArray()
+            for (index in 0 until servers.length()) {
+                val item = servers.optJSONObject(index) ?: continue
+                val id = item.optString("id")
+                if (id.isBlank()) continue
+                request.put(
+                    JSONObject().apply {
+                        put("id", id)
+                        put("name", item.optString("name"))
+                        put("address", item.optString("address"))
+                        put("country", item.optString("country"))
+                        put("exit_country", item.optString("exit_country"))
+                    },
+                )
+            }
+            request
         }
-        if (hosts.isEmpty()) return false
-        // An older bundled .so may not export lookupCountries yet: keep the list
-        // working without flags instead of failing the whole screen.
+        if (request.length() == 0) return false
+        // An older bundled .so may not export resolveCountries yet: keep the
+        // list working without GeoIP flags instead of failing the screen.
         val raw = runCatching {
-            CoreBridge.lookupCountries(JSONArray(hosts.toList()).toString())
+            CoreBridge.resolveCountries(request.toString())
         }.getOrElse { return false }
         val countries = runCatching {
             JSONObject(raw).optJSONObject("countries")
         }.getOrNull() ?: return false
         if (countries.length() == 0) return false
-        var changed = false
-        for (index in 0 until servers.length()) {
-            val item = servers.optJSONObject(index) ?: continue
-            val address = item.optString("address").trim()
-            val code = countries.optString(address).trim().uppercase()
-            if (code.length == 2 && item.optString("country") != code) {
-                item.put("country", code)
-                changed = true
+        // The network part runs outside the subscription lock so an import or
+        // refresh is never blocked by a slow GeoIP endpoint.
+        return synchronized(SUBSCRIPTION_LOCK) {
+            val servers = storedServers()
+            var changed = false
+            for (index in 0 until servers.length()) {
+                val item = servers.optJSONObject(index) ?: continue
+                val id = item.optString("id")
+                val code = countries.optString(id).trim().uppercase()
+                if (code.length == 2 && item.optString("country") != code) {
+                    item.put("country", code)
+                    changed = true
+                }
             }
+            if (changed) secure.write(KEY_SERVERS, servers.toString())
+            changed
         }
-        if (changed) secure.write(KEY_SERVERS, servers.toString())
-        changed
+    }
+
+    /**
+     * Measures the real exit IP/country for the active server through the
+     * core's loopback inbound and stores it on the server. This is what other
+     * clients (v2rayN, Hiddify) show: unlike entry GeoIP it stays correct for
+     * chained configs and `auto` entries.
+     *
+     * Blocks on network, so call it from a background dispatcher.
+     */
+    fun refreshExitInfo(serverId: String): Boolean {
+        val endpoint = synchronized(SUBSCRIPTION_LOCK) {
+            if (VpnState.status.value != VpnStatus.Connected) return false
+            val servers = storedServers()
+            var target: JSONObject? = null
+            for (index in 0 until servers.length()) {
+                val item = servers.optJSONObject(index) ?: continue
+                if (item.optString("id") == serverId) {
+                    target = item
+                    break
+                }
+            }
+            ipinfoEndpoint(target?.optString("subscription_id").orEmpty())
+        }
+        val (country, ip) = fetchExitInfo(endpoint) ?: return false
+        // The request runs outside the lock; re-read before writing so a
+        // concurrent subscription refresh is not overwritten.
+        return synchronized(SUBSCRIPTION_LOCK) {
+            val servers = storedServers()
+            var changed = false
+            for (index in 0 until servers.length()) {
+                val item = servers.optJSONObject(index) ?: continue
+                if (item.optString("id") != serverId) continue
+                if (item.optString("exit_country") != country || item.optString("exit_ip") != ip) {
+                    item.put("exit_country", country)
+                    if (ip.isNotEmpty()) item.put("exit_ip", ip)
+                    changed = true
+                }
+                break
+            }
+            if (changed) secure.write(KEY_SERVERS, servers.toString())
+            changed
+        }
+    }
+
+    /** Hiddify's `ipinfo-url` for the subscription, when the provider sent one. */
+    private fun ipinfoEndpoint(subscriptionId: String): String {
+        if (subscriptionId.isBlank()) return ""
+        return runCatching {
+            val subscriptions = storedSubscriptions()
+            for (index in 0 until subscriptions.length()) {
+                val item = subscriptions.optJSONObject(index) ?: continue
+                if (item.optString("id") != subscriptionId) continue
+                return item.optJSONObject("metadata")?.optString("ipinfo_url").orEmpty()
+            }
+            ""
+        }.getOrDefault("")
+    }
+
+    /** Fetches the exit IP/country through the local `ruleset-in` HTTP proxy. */
+    private fun fetchExitInfo(endpoint: String): Pair<String, String>? {
+        val candidates = if (endpoint.startsWith("https://") || endpoint.startsWith("http://")) {
+            listOf(endpoint)
+        } else {
+            listOf(
+                "https://ipwho.is/?fields=success,country_code,ip",
+                "https://api.country.is/",
+            )
+        }
+        val proxy = java.net.Proxy(
+            java.net.Proxy.Type.HTTP,
+            java.net.InetSocketAddress("127.0.0.1", RULESET_PROXY_PORT),
+        )
+        for (candidate in candidates) {
+            val parsed = runCatching {
+                val connection = java.net.URL(candidate).openConnection(proxy)
+                    as java.net.HttpURLConnection
+                connection.connectTimeout = 7000
+                connection.readTimeout = 7000
+                connection.setRequestProperty("Cache-Control", "no-store")
+                try {
+                    if (connection.responseCode !in 200..299) return@runCatching null
+                    JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                } finally {
+                    connection.disconnect()
+                }
+            }.getOrNull() ?: continue
+            val country = listOf("country_code", "countryCode", "country")
+                .firstNotNullOfOrNull { key -> normalizeCountry(parsed.optString(key)) }
+                ?: normalizeCountry(parsed.optJSONObject("location")?.optString("country_code"))
+                ?: continue
+            val ip = listOf("ip", "query", "clientIp", "ip_addr")
+                .firstNotNullOfOrNull { key ->
+                    parsed.optString(key).takeIf { it.isNotBlank() }
+                }
+                .orEmpty()
+            return country to ip
+        }
+        return null
     }
 
     /** Creates a subscription and adds its servers in one pass. */
@@ -254,7 +374,9 @@ class ProfileStore(context: Context) {
         synchronized(SUBSCRIPTION_LOCK) { addSubscriptionLocked(rawUrl, name) }
 
     private fun addSubscriptionLocked(rawUrl: String, name: String): ImportResult {
-        val url = rawUrl.trim()
+        val unwrapped = unwrapClientLink(rawUrl)
+        val url = unwrapped?.second ?: rawUrl.trim()
+        val linkName = unwrapped?.first.orEmpty()
         if (url.isBlank()) return ImportResult(0, listOf("пустой адрес подписки"))
         val fetched = fetchSubscription(url)
             ?: return ImportResult(0, listOf(lastFetchError ?: "не удалось загрузить подписку"))
@@ -278,7 +400,8 @@ class ProfileStore(context: Context) {
         subscriptions.put(
             JSONObject().apply {
                 put("id", id)
-                put("name", name.trim().ifBlank { providerTitle.ifBlank { defaultName(display) } })
+                put("name", name.trim().ifBlank { linkName }
+                    .ifBlank { providerTitle.ifBlank { defaultName(display) } })
                 put("url", url)
                 put("display_url", display)
                 put("auto_update", true)
@@ -563,11 +686,16 @@ class ProfileStore(context: Context) {
         // Keep resolved flags across a refresh: providers send names and
         // addresses, not countries, so a re-import would otherwise drop them.
         val oldCountries = mutableMapOf<String, String>()
+        val oldExits = mutableMapOf<String, Pair<String, String>>()
         for (index in 0 until existing.length()) {
             val item = existing.optJSONObject(index) ?: continue
             if (subscriptionIdOf(item) == subscriptionId) {
                 val code = item.optString("country").trim()
                 if (code.length == 2) oldCountries[keyOf(item)] = code
+                val exit = item.optString("exit_country").trim()
+                if (exit.length == 2) {
+                    oldExits[keyOf(item)] = exit to item.optString("exit_ip")
+                }
                 continue
             }
             indexByKey[keyOf(item)] = kept.length()
@@ -582,6 +710,12 @@ class ProfileStore(context: Context) {
             val key = keyOf(item)
             if (item.optString("country").trim().isEmpty()) {
                 oldCountries[key]?.let { item.put("country", it) }
+            }
+            if (item.optString("exit_country").trim().isEmpty()) {
+                oldExits[key]?.let { (country, ip) ->
+                    item.put("exit_country", country)
+                    if (ip.isNotEmpty()) item.put("exit_ip", ip)
+                }
             }
             val oldId = reused.remove(key)
             if (oldId != null) {
@@ -702,4 +836,71 @@ class ProfileStore(context: Context) {
         const val MIN_UPDATE_INTERVAL_HOURS = 1L
         const val MAX_UPDATE_INTERVAL_HOURS = 730L
     }
+}
+
+/**
+ * Unwraps plain deep links shared by Happ (`happ://add/…`), Hiddify
+ * (`hiddify://import/…`), v2rayN/v2rayNG, Clash and sing-box.
+ *
+ * Returns `(name, url)`, or null when the text is not a client deep link.
+ * Happ's encrypted `happ://crypt…` links are provider-protected and are not
+ * decrypted here.
+ */
+internal fun unwrapClientLink(raw: String): Pair<String, String>? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    val lower = text.lowercase()
+    val passthrough = listOf(
+        "happ://add/",
+        "hiddify://import/",
+        "hiddify://add/",
+        "hiddify://install-config/",
+        "hiddify://install-sub/",
+        "hiddify://install-proxy/",
+    )
+    for (prefix in passthrough) {
+        if (!lower.startsWith(prefix)) continue
+        val rest = text.substring(prefix.length).trim()
+        if (rest.isEmpty()) return null
+        return splitLinkName(rest)
+    }
+    val query = listOf(
+        "v2ray://install-config?",
+        "v2rayn://install-config?",
+        "v2rayng://install-config?",
+        "clash://install-config?",
+        "clashmeta://install-config?",
+        "sing-box://import-remote-profile?",
+    )
+    for (prefix in query) {
+        if (!lower.startsWith(prefix)) continue
+        var url = ""
+        var name = ""
+        for (part in text.substring(prefix.length).split('&')) {
+            val index = part.indexOf('=')
+            if (index <= 0) continue
+            val value = java.net.URLDecoder.decode(part.substring(index + 1), "UTF-8")
+            when (part.substring(0, index)) {
+                "url" -> url = value
+                "name" -> name = value
+            }
+        }
+        if (url.isBlank()) return null
+        val (fragment, plainUrl) = splitLinkName(url)
+        return (name.ifBlank { fragment }) to plainUrl
+    }
+    return null
+}
+
+private fun splitLinkName(text: String): Pair<String, String> {
+    val index = text.indexOf('#')
+    if (index < 0) return "" to text.trim()
+    val name = java.net.URLDecoder.decode(text.substring(index + 1), "UTF-8").trim()
+    return name to text.substring(0, index).trim()
+}
+
+/** ISO 3166-1 alpha-2 code, or null when the text is not a code. */
+private fun normalizeCountry(raw: String?): String? {
+    val code = raw?.trim()?.uppercase().orEmpty()
+    return code.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
 }
