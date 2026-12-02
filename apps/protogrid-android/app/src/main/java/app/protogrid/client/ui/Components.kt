@@ -394,7 +394,10 @@ fun StatTile(
     }
 }
 
-private val FLAG_EMOJI = Regex("[\uD83C][\uDDE6-\uDDFF]")
+// Regional indicators are code points above the BMP. A UTF-16 surrogate class
+// (`[\uD83C][\uDDE6-\uDDFF]`) does not match them in Java/Kotlin regex, so a
+// flag stayed in the name and the badge drew a second copy next to it.
+private val FLAG_EMOJI = Regex("[\\x{1F1E6}-\\x{1F1FF}]{2}")
 
 /** Words providers use for an automatic exit (`⚡ Автовыбор`, `Auto`). */
 private val DYNAMIC_WORDS = listOf(
