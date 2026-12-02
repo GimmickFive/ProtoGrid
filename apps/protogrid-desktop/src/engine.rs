@@ -3611,22 +3611,45 @@ async fn refresh_subscription_inner(
         Some("info"),
         format!("Подписка «{name}» обновлена"),
     );
-    let (active_after, servers_changed) = {
+    let (active_after, servers_changed, active_changed) = {
         let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        let active_after = guard.config.active_server_id.clone();
+        let active_changed = match (&active_before, &active_after) {
+            (Some(before), Some(after)) if before == after => {
+                let before = servers_before.iter().find(|server| &server.id == before);
+                let after = guard.config.server(after);
+                match (before, after) {
+                    (Some(before), Some(after)) => server_connection_changed(before, after),
+                    _ => true,
+                }
+            }
+            (None, None) => false,
+            _ => true,
+        };
         (
-            guard.config.active_server_id.clone(),
+            active_after,
             core_config_changed(&servers_before, &guard.config.servers),
+            active_changed,
         )
     };
-    // A running core keeps the config it was started with, so servers added or
-    // changed by the refresh stay invisible to the Clash API (and to switching)
-    // until it is restarted.
-    if was_connected && (servers_changed || active_before != active_after) {
+    // Restarting drops every live connection. A refresh that only adds or
+    // changes other nodes can wait: the current tunnel keeps running, and a
+    // later switch to a new node falls back to a full restart because its tag
+    // is not in the running core yet.
+    if was_connected && active_changed {
         if active_after.is_some() {
             let _ = connect_core(inner, ctx).await;
         } else {
             stop_core(inner, ctx, false).await;
         }
+    } else if was_connected && servers_changed {
+        push_log(
+            inner,
+            ctx,
+            "app",
+            Some("info"),
+            "Список серверов обновлён; текущее подключение не перезапускаю".to_string(),
+        );
     }
     Ok(())
 }
@@ -6024,18 +6047,26 @@ async fn ping_one(
 /// Subscription refreshes also touch display-only fields (traffic counters in
 /// the name, resolved country). Only a change of the actual connection
 /// parameters requires regenerating the running core config.
+fn without_display_fields(mut server: Server) -> Server {
+    server.name.clear();
+    server.country.clear();
+    server.exit_country.clear();
+    server.exit_ip.clear();
+    server
+}
+
+/// True when the connection parameters of one server changed. Name, country
+/// and the measured exit are display-only and must not drop a live tunnel.
+fn server_connection_changed(before: &Server, after: &Server) -> bool {
+    without_display_fields(before.clone()) != without_display_fields(after.clone())
+}
+
 fn core_config_changed(before: &[Server], after: &[Server]) -> bool {
     fn relevant(servers: &[Server]) -> Vec<Server> {
         let mut list: Vec<Server> = servers
             .iter()
             .cloned()
-            .map(|mut server| {
-                server.name.clear();
-                server.country.clear();
-                server.exit_country.clear();
-                server.exit_ip.clear();
-                server
-            })
+            .map(without_display_fields)
             .collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
         list
@@ -6123,6 +6154,31 @@ mod tests {
             split_route_bytes(1000, 500, 100, 50, 100, 50, 0.0),
             (500, 250, 500, 250)
         );
+    }
+
+    #[test]
+    fn server_connection_change_ignores_display_fields() {
+        let before = Server {
+            id: "one".into(),
+            name: "vless 13.71GB".into(),
+            country: "DE".into(),
+            exit_country: "DE".into(),
+            exit_ip: "203.0.113.1".into(),
+            ..Server::default()
+        };
+        let after = Server {
+            name: "vless 14.02GB".into(),
+            country: "NL".into(),
+            exit_country: "SE".into(),
+            exit_ip: "203.0.113.2".into(),
+            ..before.clone()
+        };
+        assert!(!server_connection_changed(&before, &after));
+        let moved = Server {
+            port: before.port + 1,
+            ..after
+        };
+        assert!(server_connection_changed(&before, &moved));
     }
 
     #[test]

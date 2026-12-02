@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.12.1",
+      "softwareVersion": "0.12.2",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,14 +157,14 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.1</p>
-            <h3>Релиз: автовыбор больше не выглядит российским сервером</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.2</p>
+            <h3>Релиз: без двойных флагов и лишних переподключений</h3>
             <p>
-              У записи «Автовыбор» нет своей страны: вход стоит в RU, а трафик
-              выходит из DE, US или SE. Раньше бейдж брал страну по GeoIP входа
-              и показывал <code>RU</code>; теперь до первого замера там значок
-              автовыбора, а после подключения — настоящая страна выхода.
-              Правило общее для ПК и Android.
+              Android больше не показывает два флага подряд: эмодзи-флаг
+              вырезается из имени по code point, как на ПК. Обновление подписки
+              перестало рвать соединение, если изменились только другие
+              серверы: текущий туннель продолжает работать, а перезапуск
+              остаётся только при изменении активного сервера.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>
