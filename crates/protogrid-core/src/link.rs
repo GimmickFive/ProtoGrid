@@ -39,6 +39,92 @@ fn fragment_name(url: &Url) -> String {
         .to_string()
 }
 
+/// Unwraps the import links other clients share: `happ://add/<url>`,
+/// `hiddify://import/<url>`, `v2ray://install-config?url=…`,
+/// `clash://install-config?url=…`, `sing-box://import-remote-profile?url=…`.
+///
+/// Returns `(name, url)`; the name comes from `#…` or `&name=…` and may be
+/// empty. Happ's encrypted `happ://crypt…` links are intentionally not
+/// decrypted — they are provider-protected.
+pub fn unwrap_client_link(raw: &str) -> Option<(String, String)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    const PASSTHROUGH: &[&str] = &[
+        "happ://add/",
+        "hiddify://import/",
+        "hiddify://add/",
+        "hiddify://install-config/",
+        "hiddify://install-sub/",
+        "hiddify://install-proxy/",
+    ];
+    for prefix in PASSTHROUGH {
+        if lower.starts_with(prefix) {
+            let rest = raw[prefix.len()..].trim();
+            if rest.is_empty() {
+                return None;
+            }
+            let (name, url) = if is_web_url(rest) {
+                split_link_name(rest)
+            } else {
+                (String::new(), rest.to_string())
+            };
+            return (!url.is_empty()).then_some((name, url));
+        }
+    }
+    const QUERY: &[&str] = &[
+        "v2ray://install-config?",
+        "v2rayn://install-config?",
+        "v2rayng://install-config?",
+        "clash://install-config?",
+        "clashmeta://install-config?",
+        "sing-box://import-remote-profile?",
+    ];
+    for prefix in QUERY {
+        if lower.starts_with(prefix) {
+            let query = &raw[prefix.len()..];
+            let mut url = None;
+            let mut name = String::new();
+            for part in query.split('&') {
+                let Some((key, value)) = part.split_once('=') else {
+                    continue;
+                };
+                match key {
+                    "url" => url = Some(decode_uri_component(value)),
+                    "name" => name = decode_uri_component(value).trim().to_string(),
+                    _ => {}
+                }
+            }
+            let url = url?;
+            let (fragment, url) = if is_web_url(&url) {
+                split_link_name(&url)
+            } else {
+                (String::new(), url)
+            };
+            return Some((if name.is_empty() { fragment } else { name }, url));
+        }
+    }
+    None
+}
+
+/// Splits `url#Name` into `(Name, url)`; the fragment stays URL-decoded.
+fn split_link_name(text: &str) -> (String, String) {
+    match text.split_once('#') {
+        Some((url, fragment)) => (
+            decode_uri_component(fragment).trim().to_string(),
+            url.trim().to_string(),
+        ),
+        None => (String::new(), text.trim().to_string()),
+    }
+}
+
+fn is_web_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 fn parse_security(map: &HashMap<String, String>, default: Security) -> Result<Security, String> {
     match q(map, &["security"]) {
         Some("tls") | Some("xtls") => Ok(Security::Tls),
@@ -118,6 +204,17 @@ fn apply_common_transport(server: &mut Server, map: &HashMap<String, String>) {
 
 pub fn parse_link(input: &str) -> Result<Server, String> {
     let link = input.trim().trim_matches('"');
+    // Happ/Hiddify/V2Ray deep links may wrap a single share link.
+    if let Some((_, inner)) = unwrap_client_link(link) {
+        return parse_link(&inner);
+    }
+    if link.to_ascii_lowercase().starts_with("happ://crypt") {
+        return Err(
+            "зашифрованные ссылки Happ (happ://crypt…) не поддерживаются: \
+             добавьте обычный https:// адрес подписки"
+                .into(),
+        );
+    }
     let scheme = link
         .split_once("://")
         .map(|(scheme, _)| scheme.to_ascii_lowercase())
@@ -681,6 +778,46 @@ mod tests {
         assert_eq!(server.service_name, "svc");
         assert_eq!(server.name, "Тест");
         assert_eq!(server.reality_short_id, "0123");
+    }
+
+    #[test]
+    fn unwraps_client_deep_links() {
+        assert_eq!(
+            unwrap_client_link("happ://add/https://sub.example/s/token#Дом"),
+            Some(("Дом".into(), "https://sub.example/s/token".into()))
+        );
+        assert_eq!(
+            unwrap_client_link("happ://add/vless://uuid@example.com:443#Node"),
+            Some((String::new(), "vless://uuid@example.com:443#Node".into()))
+        );
+        assert_eq!(
+            unwrap_client_link(
+                "v2ray://install-config?url=https%3A%2F%2Fsub.example%2Fs%2Ft&name=VPN"
+            ),
+            Some(("VPN".into(), "https://sub.example/s/t".into()))
+        );
+        // Encrypted Happ links are provider-protected and stay untouched.
+        assert_eq!(unwrap_client_link("happ://crypt5/AAAA"), None);
+        assert_eq!(unwrap_client_link("https://example.com/sub"), None);
+    }
+
+    #[test]
+    fn happ_crypt_links_are_reported_not_decrypted() {
+        let error = parse_link("happ://crypt5/AAAA").unwrap_err();
+        assert!(error.contains("happ://crypt"), "{error}");
+    }
+
+    #[test]
+    fn percent_encoded_flag_fragment_matches_happ() {
+        // Happ documents URL-encoded flags in the fragment; its icon comes from
+        // the first emoji in the name. Decoding must preserve that.
+        let link = "vless://11111111-1111-1111-1111-111111111111@example.com:443#%F0%9F%87%A9%F0%9F%87%AA%20Berlin";
+        let server = parse_link(link).unwrap();
+        assert_eq!(server.name, "🇩🇪 Berlin");
+        assert_eq!(
+            crate::geo::name_country(&server.name).as_deref(),
+            Some("DE")
+        );
     }
 
     #[test]

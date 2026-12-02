@@ -317,6 +317,12 @@ pub struct Server {
     pub address: String,
     /// ISO 3166-1 alpha-2 country code resolved from the address on add.
     pub country: String,
+    /// ISO country measured from the real exit IP through the tunnel. Unlike
+    /// `country` it reflects where traffic actually leaves, including chained
+    /// configs (`RU → DE`) and `auto` entries. Empty until the first check.
+    pub exit_country: String,
+    /// Exit IP last observed through the tunnel (empty until measured).
+    pub exit_ip: String,
     pub port: u16,
     pub uuid: String,
     pub password: String,
@@ -397,6 +403,8 @@ impl Default for Server {
             protocol: Protocol::Vless,
             address: String::new(),
             country: String::new(),
+            exit_country: String::new(),
+            exit_ip: String::new(),
             port: Protocol::Vless.default_port(),
             uuid: String::new(),
             password: String::new(),
@@ -1015,6 +1023,16 @@ impl AppConfig {
             {
                 server.country.clear();
             }
+            server.exit_country = server.exit_country.trim().to_ascii_uppercase();
+            if server.exit_country.len() != 2
+                || !server
+                    .exit_country
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphabetic())
+            {
+                server.exit_country.clear();
+            }
+            server.exit_ip = server.exit_ip.trim().to_string();
             server.sni = server.sni.trim().to_string();
             server.host = server.host.trim().to_string();
             server.path = server.path.trim().to_string();

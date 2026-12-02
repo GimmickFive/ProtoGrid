@@ -112,6 +112,96 @@ pub async fn http_proxy_probe(http_port: u16, url: &str, timeout_ms: u64) -> Res
     http_proxy_once(http_port, url, timeout_ms).await
 }
 
+/// Exit IP and country as seen from the internet through the running tunnel.
+///
+/// The request goes through the local HTTP inbound, so for a chained config it
+/// returns the real egress (unlike GeoIP of the entry address). `endpoint`
+/// overrides the built-in providers when a subscription sends `ipinfo-url`
+/// (Hiddify extension).
+pub async fn exit_info(
+    http_port: u16,
+    endpoint: Option<&str>,
+    timeout_ms: u64,
+) -> Result<(String, String), String> {
+    if http_port == 0 {
+        return Err("локальный прокси не настроен".into());
+    }
+    let proxy = format!("http://127.0.0.1:{http_port}");
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(&proxy).map_err(|e| format!("прокси: {e}"))?)
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|e| format!("клиент: {e}"))?;
+    let endpoints: Vec<String> = match endpoint.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(url) => vec![url.to_string()],
+        None => vec![
+            "https://ipwho.is/?fields=success,country_code,ip".into(),
+            "https://api.country.is/".into(),
+            "http://ip-api.com/json/?fields=status,countryCode,query".into(),
+        ],
+    };
+    let mut last_error = None;
+    for url in endpoints {
+        match fetch_exit(&client, &url).await {
+            Ok(info) => return Ok(info),
+            Err(error) => last_error = Some(format!("{url}: {error}")),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "нет endpoint'а для проверки выхода".into()))
+}
+
+async fn fetch_exit(client: &reqwest::Client, url: &str) -> Result<(String, String), String> {
+    let value: serde_json::Value = client
+        .get(url)
+        .header("Cache-Control", "no-store")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_exit_value(&value).ok_or_else(|| "в ответе нет кода страны".to_string())
+}
+
+/// Accepts the field names used by ipwho.is, ip-api, ipinfo-style services and
+/// v2rayN's `IPAPIInfo` (`country_code`, `countryCode`, `country`,
+/// `location.country_code`, `ip`, `query`, `clientIp`, `ip_addr`).
+fn parse_exit_value(value: &serde_json::Value) -> Option<(String, String)> {
+    let country = ["country_code", "countryCode", "country"]
+        .iter()
+        .find_map(|field| {
+            value
+                .get(*field)
+                .and_then(|value| value.as_str())
+                .and_then(normalize_country)
+        })
+        .or_else(|| {
+            value
+                .get("location")
+                .and_then(|location| location.get("country_code"))
+                .and_then(|value| value.as_str())
+                .and_then(normalize_country)
+        });
+    let country = country?;
+    let ip = ["ip", "query", "clientIp", "ip_addr"]
+        .iter()
+        .find_map(|field| value.get(*field).and_then(|value| value.as_str()))
+        .unwrap_or("")
+        .to_string();
+    Some((country, ip))
+}
+
+fn normalize_country(raw: &str) -> Option<String> {
+    let code = raw.trim();
+    if code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        Some(code.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
 async fn http_proxy_once(http_port: u16, url: &str, timeout_ms: u64) -> Result<u32, String> {
     let proxy = format!("http://127.0.0.1:{http_port}");
     let client = reqwest::Client::builder()
@@ -252,7 +342,7 @@ fn clash_client(timeout_ms: u64) -> Result<reqwest::Client, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{median, tcp_rtt};
+    use super::{median, parse_exit_value, tcp_rtt};
     use crate::model::{Protocol, Server};
 
     #[test]
@@ -281,5 +371,36 @@ mod tests {
         server.address = "127.0.0.1".into();
         server.port = 9;
         assert!(tcp_rtt(&server, 50).await.is_err());
+    }
+
+    #[test]
+    fn parses_exit_info_shapes() {
+        let parse = |text: &str| {
+            let value: serde_json::Value = serde_json::from_str(text).unwrap();
+            parse_exit_value(&value)
+        };
+        assert_eq!(
+            parse(r#"{"success":true,"country_code":"de","ip":"1.2.3.4"}"#),
+            Some(("DE".into(), "1.2.3.4".into()))
+        );
+        assert_eq!(
+            parse(r#"{"ip":"2a00::1","country":"NL"}"#),
+            Some(("NL".into(), "2a00::1".into()))
+        );
+        assert_eq!(
+            parse(r#"{"query":"5.5.5.5","countryCode":"US"}"#),
+            Some(("US".into(), "5.5.5.5".into()))
+        );
+        assert_eq!(
+            parse(r#"{"location":{"country_code":"SE"},"ip_addr":"9.9.9.9"}"#),
+            Some(("SE".into(), "9.9.9.9".into()))
+        );
+        // A country name is not a code: the caller moves to the next provider.
+        assert_eq!(parse(r#"{"country":"Germany"}"#), None);
+        // Hiddify's ipinfo endpoint may only return a code.
+        assert_eq!(
+            parse(r#"{"country_code":"FI"}"#),
+            Some(("FI".into(), String::new()))
+        );
     }
 }

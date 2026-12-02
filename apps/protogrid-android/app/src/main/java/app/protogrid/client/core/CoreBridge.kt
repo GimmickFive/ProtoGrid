@@ -59,14 +59,16 @@ object CoreBridge {
     ): String
 
     /**
-     * Resolves ISO country codes for a JSON array of server addresses, using
-     * the same GeoIP providers as the desktop client.
+     * Resolves the flag country for every server with the same rules as the
+     * desktop badge: an explicit route in the name (`RU → DE`) first, then the
+     * stored GeoIP code, then name hints.
      *
-     * Returns `{ "countries": { "host": "DE" } }` or `{ "error": "..." }`.
-     * Blocks while the lookups run, so call it from a background dispatcher.
+     * `serversJson` is an array of `{ "id", "name", "address", "country" }`.
+     * Returns `{ "countries": { "<id>": "DE" } }` or `{ "error": "..." }`.
+     * Blocks while GeoIP lookups run, so call it from a background dispatcher.
      */
     @JvmStatic
-    external fun lookupCountries(hostsJson: String): String
+    external fun resolveCountries(serversJson: String): String
 
     /**
      * Returns the effective rules of the selected preset as a JSON array.

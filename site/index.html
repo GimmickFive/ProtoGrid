@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.11.4",
+      "softwareVersion": "0.12.0",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,17 +157,16 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.11.4</p>
-            <h3>Релиз: подписка сначала напрямую, VPN — fallback</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.0</p>
+            <h3>Релиз: страна по реальному выходному IP</h3>
             <p>
-              Обновление подписки сначала пробует прямой запрос: он быстрее и
-              работает на большинстве сетей. Если оператор блокирует домен
-              подписки, при активном VPN запрос повторяется через локальный
-              прокси ядра. Остальное из 0.11.2 — Always-on VPN стал
-              необязательным, а основной запуск после перезагрузки —
-              «Запуск после перезагрузки», как в Happ и v2rayNG — на месте.
-              Старт до разблокировки по-прежнему возможен только через
-              системный Always-on: это ограничение Android.
+              Флаг сервера теперь определяется по настоящему exit-узлу: после
+              подключения ProtoGrid проверяет IP через туннель и обновляет
+              страну, а до первого замера берёт метку провайдера — как Happ.
+              Понимаются deep links Happ, Hiddify, v2rayN, Clash и sing-box, а
+              провайдер может задать свой <code>ipinfo-url</code>. Для цепочек
+              вроде <code>🇩🇪 RU → DE</code> это убирает «все RU» из GeoIP
+              входного шлюза.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

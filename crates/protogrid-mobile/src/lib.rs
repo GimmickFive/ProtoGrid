@@ -368,45 +368,80 @@ fn fetch_subscription_json(
     .to_string())
 }
 
-/// ISO country codes for a JSON array of hosts. Android performs the same
-/// GeoIP lookup as the desktop UI, so both platforms draw the same flag.
-fn lookup_countries_json(hosts_json: &str) -> Result<String, String> {
-    let hosts: Vec<String> = serde_json::from_str(hosts_json)
-        .map_err(|error| format!("некорректный список адресов: {error}"))?;
-    let mut unique = std::collections::BTreeSet::new();
-    for host in hosts {
-        let host = host.trim();
-        if !host.is_empty() {
-            unique.insert(host.to_string());
+#[derive(Deserialize)]
+struct CountryServer {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    exit_country: String,
+}
+
+/// Country code for every Android server, resolved exactly like the desktop
+/// badge: route in the name first, then the stored GeoIP code, then name hints.
+/// Only servers with none of those hit the GeoIP providers.
+fn resolve_countries_json(servers_json: &str) -> Result<String, String> {
+    let servers: Vec<CountryServer> = serde_json::from_str(servers_json)
+        .map_err(|error| format!("некорректный список серверов: {error}"))?;
+    let mut countries = std::collections::BTreeMap::new();
+    let mut pending: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for server in &servers {
+        let known = protogrid_core::geo::stored_country(&server.exit_country)
+            .or_else(|| protogrid_core::geo::name_country(&server.name))
+            .or_else(|| protogrid_core::geo::route_country(&server.name))
+            .or_else(|| protogrid_core::geo::stored_country(&server.country));
+        if let Some(code) = known {
+            countries.insert(server.id.clone(), code);
+            continue;
+        }
+        let address = server.address.trim();
+        if !address.is_empty() {
+            pending
+                .entry(address.to_string())
+                .or_default()
+                .push(server.id.clone());
         }
     }
-    if unique.is_empty() {
-        return Ok(json!({ "countries": {} }).to_string());
+    if pending.is_empty() {
+        return Ok(json!({ "countries": countries }).to_string());
     }
+    let addresses: Vec<String> = pending.keys().cloned().collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("tokio: {error}"))?;
-    let countries = runtime.block_on(async move {
+    let looked_up = runtime.block_on(async move {
         let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
         let mut tasks = tokio::task::JoinSet::new();
-        for host in unique {
+        for address in addresses {
             let limit = limit.clone();
             tasks.spawn(async move {
                 let _permit = limit.acquire_owned().await.ok()?;
-                protogrid_core::geo::lookup_country(&host)
+                protogrid_core::geo::lookup_country(&address)
                     .await
-                    .map(|code| (host, code))
+                    .map(|code| (address, code))
             });
         }
-        let mut countries = std::collections::BTreeMap::new();
+        let mut found = std::collections::BTreeMap::new();
         while let Some(result) = tasks.join_next().await {
-            if let Ok(Some((host, code))) = result {
-                countries.insert(host, code);
+            if let Ok(Some((address, code))) = result {
+                found.insert(address, code);
             }
         }
-        countries
+        found
     });
+    for (address, ids) in pending {
+        if let Some(code) = looked_up.get(&address) {
+            for id in ids {
+                countries.insert(id, code.clone());
+            }
+        }
+    }
     Ok(json!({ "countries": countries }).to_string())
 }
 
@@ -577,18 +612,18 @@ pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_presetRules<'lo
     )
 }
 
-/// Kotlin: `CoreBridge.lookupCountries(hostsJson: String): String`
+/// Kotlin: `CoreBridge.resolveCountries(serversJson: String): String`
 #[no_mangle]
-pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_lookupCountries<'local>(
+pub extern "system" fn Java_app_protogrid_client_core_CoreBridge_resolveCountries<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
-    hosts_json: JString<'local>,
+    servers_json: JString<'local>,
 ) -> jstring {
-    let hosts_json: String = match env.get_string(&hosts_json) {
+    let servers_json: String = match env.get_string(&servers_json) {
         Ok(value) => value.into(),
         Err(error) => return new_string(&mut env, error_json(format!("JNI: {error}"))),
     };
-    let result = catch_unwind(AssertUnwindSafe(|| lookup_countries_json(&hosts_json)))
+    let result = catch_unwind(AssertUnwindSafe(|| resolve_countries_json(&servers_json)))
         .unwrap_or_else(|_| Err("внутренняя ошибка GeoIP".into()));
     new_string(
         &mut env,
@@ -613,10 +648,28 @@ mod tests {
     }
 
     #[test]
-    fn country_lookup_skips_network_for_empty_input() {
-        let parsed: Value = serde_json::from_str(&lookup_countries_json("[]").unwrap()).unwrap();
-        assert_eq!(parsed["countries"], json!({}));
-        assert!(lookup_countries_json("not json").is_err());
+    fn country_resolution_uses_names_without_network() {
+        let input = r#"[
+            {"id":"1","name":"🇩🇪 RU → DE · vless","address":"gtw-de.example","country":""},
+            {"id":"2","name":"RU → auto · hy2","address":"","country":"RU"},
+            {"id":"3","name":"","address":"","country":"NL"},
+            {"id":"4","name":"Node → Germany","address":"","country":""},
+            {"id":"5","name":"🇩🇪 RU → DE · vless","address":"","country":"","exit_country":"SE"},
+            {"id":"6","name":"🇷🇺 RU → DE · vless","address":"","country":""}
+        ]"#;
+        let parsed: Value = serde_json::from_str(&resolve_countries_json(input).unwrap()).unwrap();
+        // The provider puts the exit flag first, so the label already says DE.
+        assert_eq!(parsed["countries"]["1"], "DE");
+        assert_eq!(parsed["countries"]["2"], "RU");
+        assert_eq!(parsed["countries"]["3"], "NL");
+        // The route hint is the fallback when the label has nothing.
+        assert_eq!(parsed["countries"]["4"], "DE");
+        // A measured exit beats everything.
+        assert_eq!(parsed["countries"]["5"], "SE");
+        // If the first emoji is the entry flag, the label is the entry.
+        assert_eq!(parsed["countries"]["6"], "RU");
+        assert_eq!(resolve_countries_json("[]").unwrap(), r#"{"countries":{}}"#);
+        assert!(resolve_countries_json("not json").is_err());
     }
 
     #[test]

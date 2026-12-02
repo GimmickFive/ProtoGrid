@@ -47,6 +47,9 @@ pub struct SubscriptionMeta {
     /// Refresh interval in hours requested by `profile-update-interval`.
     /// Zero means "not reported"; the client then uses its own default.
     pub update_interval_hours: u64,
+    /// Endpoint for the exit-IP lookup from `ipinfo-url` (Hiddify extension).
+    /// Empty means "use the client's built-in providers".
+    pub ipinfo_url: String,
 }
 
 impl SubscriptionMeta {
@@ -57,6 +60,7 @@ impl SubscriptionMeta {
             && self.support_url.is_empty()
             && self.web_page_url.is_empty()
             && self.update_interval_hours == 0
+            && self.ipinfo_url.is_empty()
     }
 }
 
@@ -198,6 +202,7 @@ fn metadata_from_headers(headers: &HeaderMap) -> SubscriptionMeta {
     metadata.announce = header_text(headers, "announce").unwrap_or_default();
     metadata.support_url = header_url(headers, "support-url").unwrap_or_default();
     metadata.web_page_url = header_url(headers, "profile-web-page-url").unwrap_or_default();
+    metadata.ipinfo_url = header_url(headers, "ipinfo-url").unwrap_or_default();
     metadata.update_interval_hours = headers
         .get("profile-update-interval")
         .and_then(|value| value.to_str().ok())
@@ -270,6 +275,14 @@ fn split_inline_metadata(body: &str) -> (SubscriptionMeta, String) {
                                 parse_update_interval(value).unwrap_or(0);
                         }
                     }
+                    "ipinfo-url" => {
+                        if metadata.ipinfo_url.is_empty() {
+                            let lower = value.to_ascii_lowercase();
+                            if lower.starts_with("https://") || lower.starts_with("http://") {
+                                metadata.ipinfo_url = value.to_string();
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 if matches!(
@@ -281,6 +294,7 @@ fn split_inline_metadata(body: &str) -> (SubscriptionMeta, String) {
                         | "support-url"
                         | "profile-web-page-url"
                         | "profile-update-interval"
+                        | "ipinfo-url"
                 ) {
                     continue;
                 }
@@ -313,6 +327,9 @@ fn merge_metadata(target: &mut SubscriptionMeta, fallback: SubscriptionMeta) {
     }
     if target.update_interval_hours == 0 {
         target.update_interval_hours = fallback.update_interval_hours;
+    }
+    if target.ipinfo_url.is_empty() {
+        target.ipinfo_url = fallback.ipinfo_url;
     }
     split_title_description(&mut target.title, &mut target.description);
 }
@@ -520,6 +537,10 @@ mod tests {
             HeaderValue::from_static("https://example.com/account"),
         );
         headers.insert("profile-update-interval", HeaderValue::from_static("24"));
+        headers.insert(
+            "ipinfo-url",
+            HeaderValue::from_static("https://ip.example/geo"),
+        );
         let metadata = metadata_from_headers(&headers);
         assert_eq!(metadata.title, "My VPN");
         assert_eq!(metadata.description, "Fast and stable");
@@ -527,6 +548,7 @@ mod tests {
         assert_eq!(metadata.support_url, "https://t.me/support");
         assert_eq!(metadata.web_page_url, "https://example.com/account");
         assert_eq!(metadata.update_interval_hours, 24);
+        assert_eq!(metadata.ipinfo_url, "https://ip.example/geo");
     }
 
     #[test]
@@ -565,14 +587,17 @@ mod tests {
                     #profile-description: Inline description\n\
                     #support-url: https://t.me/inline\n\
                     #profile-update-interval: 6\n\
+                    #ipinfo-url: https://ip.example/geo\n\
                     vless://11111111-1111-1111-1111-111111111111@a.example:443#A\n";
         let (inline, cleaned) = split_inline_metadata(body);
         assert_eq!(inline.title, "Inline VPN");
         assert_eq!(inline.description, "Inline description");
         assert_eq!(inline.support_url, "https://t.me/inline");
         assert_eq!(inline.update_interval_hours, 6);
+        assert_eq!(inline.ipinfo_url, "https://ip.example/geo");
         assert!(!cleaned.contains("profile-title"));
         assert!(!cleaned.contains("profile-update-interval"));
+        assert!(!cleaned.contains("ipinfo-url"));
         assert!(cleaned.contains("vless://"));
 
         let mut header = SubscriptionMeta {
