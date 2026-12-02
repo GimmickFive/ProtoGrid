@@ -11,9 +11,8 @@ __pycache__/
 # Local UI reference, not published.
 /docs/ref/
 
-# Local agent instructions, not published; shared project skills are tracked.
-/.opencode/*
-!/.opencode/skills/
+# Local agent instructions and skills, not published.
+/.opencode/
 
 # Static site build output.
 /_site
