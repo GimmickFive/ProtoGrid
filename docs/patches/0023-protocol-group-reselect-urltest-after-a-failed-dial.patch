@@ -1,0 +1,135 @@
+From 512f999f163b7fd4334f19d63a6a57357e34f77d Mon Sep 17 00:00:00 2001
+From: ProtoGrid <dev@protogrid.local>
+Date: Fri, 4 Dec 2026 09:35:55 +0300
+Subject: [PATCH] protocol/group: reselect urltest after a failed dial
+
+---
+ protocol/group/urltest.go      | 28 +++++++++++++++++
+ protocol/group/urltest_test.go | 55 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 83 insertions(+)
+ create mode 100644 protocol/group/urltest_test.go
+
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+index 46049d2..704f18a 100644
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -2,6 +2,7 @@ package group
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"io"
+ 	"maps"
+ 	"net"
+@@ -189,6 +190,9 @@ func (s *URLTest) DialContext(ctx context.Context, network string, destination M
+ 	}
+ 	s.logger.ErrorContext(ctx, err)
+ 	s.group.history.DeleteURLTestHistory(outbound.Tag())
++	if !errors.Is(err, context.Canceled) {
++		s.group.forgetSelected(network, outbound)
++	}
+ 	return nil, err
+ }
+ 
+@@ -207,6 +211,9 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
+ 	}
+ 	s.logger.ErrorContext(ctx, err)
+ 	s.group.history.DeleteURLTestHistory(outbound.Tag())
++	if !errors.Is(err, context.Canceled) {
++		s.group.forgetSelected(N.NetworkUDP, outbound)
++	}
+ 	return nil, err
+ }
+ 
+@@ -351,6 +358,27 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ 	return minOutbound, true
+ }
+ 
++// forgetSelected drops a selection after its dial failed. The failed tag is
++// already gone from the history, so the next DialContext/ListenPacket calls
++// Select again and moves to the best node that is still known to work. Without
++// this the group kept dialling the dead node until the next scheduled probe,
++// which is up to the whole urltest interval (minutes), and every new
++// connection — including a fresh YouTube page — failed with the same timeout.
++func (g *URLTestGroup) forgetSelected(network string, outbound adapter.Outbound) {
++	g.access.Lock()
++	defer g.access.Unlock()
++	switch N.NetworkName(network) {
++	case N.NetworkTCP:
++		if g.selectedOutboundTCP == outbound {
++			g.selectedOutboundTCP = nil
++		}
++	case N.NetworkUDP:
++		if g.selectedOutboundUDP == outbound {
++			g.selectedOutboundUDP = nil
++		}
++	}
++}
++
+ func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{}) {
+ 	if time.Since(g.lastActive.Load()) > g.interval {
+ 		g.lastActive.Store(time.Now())
+diff --git a/protocol/group/urltest_test.go b/protocol/group/urltest_test.go
+new file mode 100644
+index 0000000..cdfa97d
+--- /dev/null
++++ b/protocol/group/urltest_test.go
+@@ -0,0 +1,55 @@
++package group
++
++import (
++	"context"
++	"net"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type testOutbound struct {
++	tag string
++}
++
++func (o *testOutbound) Type() string           { return "test" }
++func (o *testOutbound) Tag() string            { return o.tag }
++func (o *testOutbound) Network() []string      { return []string{N.NetworkTCP, N.NetworkUDP} }
++func (o *testOutbound) Dependencies() []string { return nil }
++func (o *testOutbound) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return nil, nil
++}
++func (o *testOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, nil
++}
++
++var _ adapter.Outbound = (*testOutbound)(nil)
++
++func TestForgetSelectedOnlyClearsMatchingNetwork(t *testing.T) {
++	tcp := &testOutbound{tag: "tcp"}
++	udp := &testOutbound{tag: "udp"}
++	group := &URLTestGroup{
++		selectedOutboundTCP: tcp,
++		selectedOutboundUDP: udp,
++	}
++
++	group.forgetSelected(N.NetworkTCP, tcp)
++	if group.selectedOutboundTCP != nil {
++		t.Fatal("failed TCP outbound is still selected")
++	}
++	if group.selectedOutboundUDP != udp {
++		t.Fatal("TCP failure cleared the UDP selection")
++	}
++
++	group.forgetSelected(N.NetworkTCP, tcp)
++	if group.selectedOutboundTCP != nil {
++		t.Fatal("repeated TCP failure brought the outbound back")
++	}
++
++	group.forgetSelected(N.NetworkUDP, udp)
++	if group.selectedOutboundUDP != nil {
++		t.Fatal("failed UDP outbound is still selected")
++	}
++}
+-- 
+2.34.1
+

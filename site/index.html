@@ -31,7 +31,7 @@
       "name": "ProtoGrid",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, macOS, Android",
-      "softwareVersion": "0.12.2",
+      "softwareVersion": "0.12.3",
       "description": "Нативный кроссплатформенный клиент для прокси на Rust с ядрами sing-box и Xray-core.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
       "license": "https://github.com/GimmickFive/ProtoGrid/blob/main/LICENSE",
@@ -157,14 +157,14 @@
 
         <div class="release-banner" id="release">
           <div class="release-copy">
-            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.2</p>
-            <h3>Релиз: без двойных флагов и лишних переподключений</h3>
+            <p class="eyebrow"><span class="pulse" aria-hidden="true"></span> v0.12.3</p>
+            <h3>Релиз: автовыбор не залипает на мёртвом узле</h3>
             <p>
-              Android больше не показывает два флага подряд: эмодзи-флаг
-              вырезается из имени по code point, как на ПК. Обновление подписки
-              перестало рвать соединение, если изменились только другие
-              серверы: текущий туннель продолжает работать, а перезапуск
-              остаётся только при изменении активного сервера.
+              После переключения стратегии на мобильном интернете urltest
+              больше не отдаёт новые соединения первому серверу из списка:
+              начинается с текущего активного. Если узел всё же перестал
+              открывать соединения, ядро сразу сбрасывает выбор и уходит на
+              живую ноду, не дожидаясь следующего замера.
             </p>
           </div>
           <a class="btn btn-ghost btn-small" href="https://github.com/GimmickFive/ProtoGrid/blob/main/CHANGELOG.md">Что изменилось</a>

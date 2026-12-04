@@ -11,9 +11,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FORK="$ROOT/forks/sing-box"
 OUT="${1:-$ROOT/dist/fork}"
-VERSION="1.14.4-protogrid.6"
+VERSION="1.14.4-protogrid.7"
 TAGS="with_quic,with_utls,with_clash_api,with_gvisor,with_openvpn"
-LITE_VERSION="1.14.4-protogrid.6-lite.2"
+LITE_VERSION="1.14.4-protogrid.7-lite.3"
 # Lite keeps VLESS/Reality over TCP plus Hysteria2 (QUIC), TUN and the mixed
 # inbound. No OpenVPN, Clash extras beyond the API or V2Ray transports.
 LITE_TAGS="protogrid_lite,with_quic,with_utls,with_clash_api,with_gvisor"
