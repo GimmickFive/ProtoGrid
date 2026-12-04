@@ -49,18 +49,18 @@ jobs:
       - name: Test fork
         run: |
           cd forks/sing-box
-          go test -tags "with_quic,with_utls" ./transport/v2rayxhttp/... ./transport/v2raykcp/... ./transport/v2rayxdrive/... ./protocol/vless/... ./option/... ./common/tls/...
+          go test -tags "with_quic,with_utls" ./transport/v2rayxhttp/... ./transport/v2raykcp/... ./transport/v2rayxdrive/... ./protocol/vless/... ./protocol/group/... ./option/... ./common/tls/...
       - name: Build fork
         run: |
           cd forks/sing-box
           mkdir -p ../../dist
           go build -tags "with_quic,with_utls,with_clash_api,with_gvisor,with_openvpn" \
-            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-protogrid.6" \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-protogrid.7" \
             -o ../../dist/sing-box-protogrid ./cmd/sing-box
       - name: Build Lite fork
         run: |
           cd forks/sing-box
           go build -tags "protogrid_lite,with_quic,with_utls,with_clash_api,with_gvisor" \
-            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-protogrid.6-lite.2" \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-protogrid.7-lite.3" \
             -o ../../dist/protogrid-core-lite ./cmd/sing-box
 

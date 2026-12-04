@@ -102,10 +102,22 @@ pub fn build_config_with_capabilities(
         // sing-box has only urltest: random/round-robin strategies are an
         // Xray-only concept, while the probe interval and tolerance apply to
         // both cores.
+        //
+        // urltest has no measurements until its first probe finishes, and
+        // `URLTestGroup.Select` falls back to the first tag in this list. That
+        // window is real: a reconnect on a flaky mobile path sent fresh
+        // connections through the first (untested) node and they hung for the
+        // whole dial timeout, even though a working node was selected manually.
+        // Put the manual choice first so the pre-probe fallback stays on it.
+        let mut urltest_ids = ids.clone();
+        if let Some(index) = urltest_ids.iter().position(|id| id == active_id) {
+            let active = urltest_ids.remove(index);
+            urltest_ids.insert(0, active);
+        }
         outbounds.push(json!({
             "type": "urltest",
             "tag": "proxy",
-            "outbounds": ids,
+            "outbounds": urltest_ids,
             "url": settings.test_url,
             "interval": format!("{}s", settings.auto_select_interval_secs.max(30)),
             "tolerance": settings.auto_select_tolerance_ms,
@@ -1480,6 +1492,65 @@ mod tests {
             .any(|rule| rule["server"] == "dns-fake"));
         assert_eq!(config["outbounds"][0]["type"], "urltest");
         assert_eq!(config["outbounds"][0]["tag"], "proxy");
+    }
+
+    #[test]
+    fn urltest_puts_the_active_server_first() {
+        // urltest falls back to the first tag before its first probe finishes.
+        // The manual choice must be that fallback, not an arbitrary entry.
+        let mut first = sample_server();
+        first.id = "srv-1".into();
+        first.address = "first.example.com".into();
+        let mut active = sample_server();
+        active.id = "srv-2".into();
+        active.name = "Active".into();
+        active.address = "active.example.com".into();
+        let mut third = sample_server();
+        third.id = "srv-3".into();
+        third.address = "third.example.com".into();
+        let settings = Settings {
+            auto_select: true,
+            ..Default::default()
+        };
+
+        let config = build_config(
+            &[first, active, third],
+            "srv-2",
+            &settings,
+            &[],
+            Some("1.14.4"),
+            None,
+        )
+        .unwrap();
+
+        let urltest = &config["outbounds"][0];
+        assert_eq!(urltest["type"], "urltest");
+        assert_eq!(urltest["outbounds"], json!(["srv-2", "srv-1", "srv-3"]));
+    }
+
+    #[test]
+    fn selector_keeps_the_saved_order() {
+        let mut first = sample_server();
+        first.id = "srv-1".into();
+        first.address = "first.example.com".into();
+        let mut active = sample_server();
+        active.id = "srv-2".into();
+        active.address = "active.example.com".into();
+
+        let config = build_config(
+            &[first, active],
+            "srv-2",
+            &Settings::default(),
+            &[],
+            Some("1.14.4"),
+            None,
+        )
+        .unwrap();
+
+        let selector = &config["outbounds"][0];
+        assert_eq!(selector["type"], "selector");
+        assert_eq!(selector["default"], "srv-2");
+        assert_eq!(selector["outbounds"], json!(["srv-1", "srv-2"]));
     }
 
     #[test]
